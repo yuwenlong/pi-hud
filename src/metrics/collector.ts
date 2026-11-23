@@ -26,6 +26,37 @@ import type {
 const PROMPT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 分钟温热倒计时
 const MAX_RECENT_TOOLS = 8;
 const MAX_RECENT_AGENTS = 6;
+const PENDING_SUBAGENT_TTL_MS = 15_000;
+const MAX_TODO_MARKDOWN_BYTES = 256 * 1024;
+const TODO_MARKDOWN_PATH_RE = /(?:^|[\\/])(?:todos?|tasks?|plan)\.md$/i;
+const FILE_MUTATION_TOOLS = new Set([
+  'write',
+  'write_file',
+  'write_to_file',
+  'edit',
+  'edit_file',
+  'replace',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'ast_edit',
+]);
+
+interface InternalTodoItem {
+  id: string;
+  phase?: string;
+  text: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+interface PendingSubagentMeta {
+  name?: string;
+  role?: string;
+  model?: string;
+  thinkingLevel?: string;
+  taskSummary?: string;
+  args?: Record<string, unknown> | null;
+  createdAtMs: number;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -146,14 +177,23 @@ function normalizeThinkingLevel(raw: unknown): ThinkingLevel | null {
   return valid.includes(clean as ThinkingLevel) ? (clean as ThinkingLevel) : null;
 }
 
+function extractToolFilePath(args: Record<string, unknown> | null): string | null {
+  if (!args) return null;
+  const candidate =
+    args.path ??
+    args.Path ??
+    args.file_path ??
+    args.filePath ??
+    args.TargetFile ??
+    args.target_file ??
+    (Array.isArray(args.paths) ? args.paths[0] : undefined);
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+}
+
 function summarizeToolTarget(toolName: string, args: Record<string, unknown> | null): string | undefined {
   if (!args) return undefined;
   const pathCandidate =
-    args.path ??
-    args.file_path ??
-    args.filePath ??
-    args.Path ??
-    args.target_file ??
+    extractToolFilePath(args) ??
     args.pattern ??
     args.command ??
     args.CommandLine ??
@@ -168,6 +208,145 @@ function summarizeToolTarget(toolName: string, args: Record<string, unknown> | n
     return path.basename(trimmed) || trimmed;
   }
   return undefined;
+}
+
+/**
+ * 从 Markdown 文本（如 todo.md / tasks.md / plan.md）提取 Todo 快照：
+ * - 忽略 fenced 代码块 (``` / ~~~)
+ * - 按 # / ## 标题或 --- 分割线分节
+ * - 章节选取优先级：hint 命中章节 -> 最后一个含未完成项章节 -> 最后一个有效章节
+ * - currentTask 选取优先级：首个 in_progress (含 [/] / [~]) -> 首个 pending ([ ])
+ */
+export function extractMarkdownTodos(
+  markdown: string,
+  hint?: string
+): TodoSnapshot | null {
+  if (typeof markdown !== 'string' || !markdown.trim()) {
+    return null;
+  }
+
+  interface MarkdownSection {
+    lines: string[];
+    items: Array<{ text: string; status: 'pending' | 'in_progress' | 'completed' }>;
+  }
+
+  const sections: MarkdownSection[] = [{ lines: [], items: [] }];
+  let currentSection = sections[0]!;
+  let inCodeBlock = false;
+  let fenceMarker = '';
+
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]![0]!;
+      if (!inCodeBlock) {
+        inCodeBlock = true;
+        fenceMarker = marker;
+      } else if (marker === fenceMarker) {
+        inCodeBlock = false;
+        fenceMarker = '';
+      }
+      continue;
+    }
+
+    if (inCodeBlock) continue;
+
+    if (/^#{1,6}\s+\S/.test(trimmed) || /^(?:---+|\*\*\*+|___+)\s*$/.test(trimmed)) {
+      currentSection = { lines: [trimmed], items: [] };
+      sections.push(currentSection);
+      continue;
+    }
+
+    currentSection.lines.push(rawLine);
+
+    const taskMatch = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX~/-])\]\s+(.+)$/.exec(rawLine);
+    if (!taskMatch) continue;
+
+    const boxChar = taskMatch[1]!;
+    let taskText = taskMatch[2]!.trim();
+    if (taskText.startsWith('~~') && taskText.endsWith('~~') && taskText.length > 4) {
+      taskText = taskText.slice(2, -2).trim();
+    }
+    if (!taskText) continue;
+
+    let status: 'pending' | 'in_progress' | 'completed';
+    if (boxChar === 'x' || boxChar === 'X' || boxChar === '-') {
+      status = 'completed';
+    } else if (boxChar === '/' || boxChar === '~') {
+      status = 'in_progress';
+    } else if (
+      /\((?:in[\s_-]?progress|running|doing|active)\)|\[(?:in[\s_-]?progress|running|doing|active)\]/i.test(
+        taskText
+      )
+    ) {
+      status = 'in_progress';
+    } else {
+      status = 'pending';
+    }
+
+    currentSection.items.push({ text: taskText, status });
+  }
+
+  const validSections = sections.filter((s) => s.items.length > 0);
+  if (validSections.length === 0) {
+    return null;
+  }
+
+  let chosen: MarkdownSection | undefined;
+
+  if (typeof hint === 'string' && hint.trim()) {
+    const hintLines = hint
+      .split(/\r?\n/)
+      .map((l) => {
+        const m = /^\s*(?:[-*+]|\d+[.)])\s+\[[ xX~/-]\]\s+(.+)$/.exec(l);
+        return (m ? m[1]! : l).trim();
+      })
+      .filter((l) => l.length > 0);
+
+    if (hintLines.length > 0) {
+      for (let i = validSections.length - 1; i >= 0; i -= 1) {
+        const sec = validSections[i]!;
+        const secJoined = sec.lines.join('\n');
+        const matched = hintLines.some(
+          (hl) =>
+            secJoined.includes(hl) ||
+            sec.items.some((it) => it.text.includes(hl) || hl.includes(it.text))
+        );
+        if (matched) {
+          chosen = sec;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!chosen) {
+    for (let i = validSections.length - 1; i >= 0; i -= 1) {
+      const sec = validSections[i]!;
+      if (sec.items.some((it) => it.status !== 'completed')) {
+        chosen = sec;
+        break;
+      }
+    }
+  }
+
+  if (!chosen) {
+    chosen = validSections[validSections.length - 1]!;
+  }
+
+  const total = chosen.items.length;
+  const completed = chosen.items.filter((it) => it.status === 'completed').length;
+  const inProgress = chosen.items.find((it) => it.status === 'in_progress');
+  const pending = chosen.items.find((it) => it.status === 'pending');
+  const currentTask =
+    completed >= total ? null : (inProgress?.text ?? pending?.text ?? null);
+
+  return {
+    completed,
+    total,
+    currentTask,
+  };
 }
 
 function extractSkillNameFromPath(filePath: string): string | null {
@@ -201,10 +380,16 @@ export class MetricsCollector {
   private lastCacheReplyAtMs: number | null = null;
 
   private readonly activeTools = new Map<string, ToolActivityItem>();
+  private readonly activeToolMeta = new Map<
+    string,
+    { toolName: string; args: Record<string, unknown> | null }
+  >();
   private readonly recentTools: ToolActivityItem[] = [];
   private readonly toolCounts = new Map<string, number>();
 
   private readonly activeAgents = new Map<string, AgentActivityItem>();
+  private readonly pendingBindAgentIds = new Set<string>();
+  private readonly pendingSubagentSpawns: PendingSubagentMeta[] = [];
   private readonly recentAgents: AgentActivityItem[] = [];
 
   private todos: TodoSnapshot = {
@@ -212,6 +397,18 @@ export class MetricsCollector {
     total: 0,
     currentTask: null,
   };
+  private todoItems: InternalTodoItem[] = [];
+  private todoSeq = 0;
+  private readonly preToolTodos = new Map<
+    string,
+    {
+      todos: TodoSnapshot;
+      items: InternalTodoItem[];
+      markdownCache: Map<string, string>;
+    }
+  >();
+  private readonly markdownFileCache = new Map<string, string>();
+  private cwd: string = process.cwd();
 
   private readonly skills = new Set<string>();
   private compactions = 0;
@@ -225,6 +422,12 @@ export class MetricsCollector {
 
   private sessionStartedAtMs = Date.now();
   private lastMemSnapshot: { atMs: number; snapshot: SystemMemorySnapshot } | null = null;
+
+  public setCwd(cwd: string): void {
+    if (cwd && cwd.trim()) {
+      this.cwd = cwd.trim();
+    }
+  }
 
   /**
    * 更新当前活跃模型与 Thinking/Effort Level
@@ -406,25 +609,97 @@ export class MetricsCollector {
     this.speedTracker.onTurnEnd(params, nowMs);
   }
 
+  private savePreToolTodoState(toolCallId: string): void {
+    if (!toolCallId || this.preToolTodos.has(toolCallId)) return;
+    this.preToolTodos.set(toolCallId, {
+      todos: { ...this.todos },
+      items: this.todoItems.map((it) => ({ ...it })),
+      markdownCache: new Map(this.markdownFileCache),
+    });
+  }
+
+  private restorePreToolTodoState(toolCallId: string): boolean {
+    if (!toolCallId) return false;
+    const saved = this.preToolTodos.get(toolCallId);
+    if (!saved) return false;
+    this.todos = { ...saved.todos };
+    this.todoItems = saved.items.map((it) => ({ ...it }));
+    this.markdownFileCache.clear();
+    for (const [k, v] of saved.markdownCache.entries()) {
+      this.markdownFileCache.set(k, v);
+    }
+    return true;
+  }
+
   /**
-   * 记录工具调用开始（自动识别 subagent / todo / skill 激活）
+   * 记录工具调用开始（自动识别 subagent / todo 乐观提取 / skill 激活；
+   * 若在 onToolEnd 时 isError === true，自动回滚至调用前快照）
    */
   public onToolStart(params: {
     toolCallId: string;
     toolName: string;
     args?: unknown;
     parentToolCallId?: string;
+    deferTodoUntilEnd?: boolean;
     nowMs?: number;
   }): void {
     const nowMs = params.nowMs ?? Date.now();
+    const cleanId = params.toolCallId.trim();
+    const stateKey = cleanId || params.toolCallId;
     const toolName = params.toolName.trim() || 'tool';
     const argsRec = asRecord(params.args);
+
+    // 若该 toolCallId 已在 tool_call 阶段注册，后续 tool_execution_start 允许刷新改写后的 args，但不重复累加调用计数
+    if (cleanId && this.activeTools.has(cleanId)) {
+      const prevMeta = this.activeToolMeta.get(cleanId);
+      const nextArgs = argsRec ?? prevMeta?.args ?? null;
+      this.activeToolMeta.set(cleanId, { toolName, args: nextArgs });
+      this.inspectSkillArgs(toolName, nextArgs);
+      if (!params.deferTodoUntilEnd && nextArgs) {
+        this.savePreToolTodoState(cleanId);
+        this.restorePreToolTodoState(cleanId);
+        this.applyTodoUpdateFromTool({
+          toolName,
+          args: nextArgs,
+          cwd: this.cwd,
+        });
+      }
+      const existingTool = this.activeTools.get(cleanId)!;
+      const updatedTarget = summarizeToolTarget(toolName, nextArgs);
+      if (updatedTarget) {
+        existingTool.targetSummary = updatedTarget;
+      }
+      return;
+    }
+
+    if (cleanId && this.activeAgents.has(cleanId)) {
+      if (argsRec) {
+        this.inspectSkillArgs(toolName, argsRec);
+      }
+      this.onSubagentStart({
+        id: cleanId,
+        toolName,
+        args: argsRec,
+        nowMs,
+      });
+      return;
+    }
 
     // 累计工具调用次数
     this.toolCounts.set(toolName, (this.toolCounts.get(toolName) ?? 0) + 1);
 
-    // 检测是否为 Todo 更新工具
-    this.inspectTodoArgs(toolName, argsRec);
+    if (stateKey) {
+      this.activeToolMeta.set(stateKey, { toolName, args: argsRec });
+      this.savePreToolTodoState(stateKey);
+    }
+
+    if (!params.deferTodoUntilEnd && argsRec) {
+      this.applyTodoUpdateFromTool({
+        toolName,
+        args: argsRec,
+        cwd: this.cwd,
+      });
+    }
 
     // 检测是否为 Skill 读取或调用
     this.inspectSkillArgs(toolName, argsRec);
@@ -432,7 +707,7 @@ export class MetricsCollector {
     // 检测是否为 Subagent / Task 派生调用
     if (this.isSubagentTool(toolName, argsRec)) {
       this.onSubagentStart({
-        id: params.toolCallId,
+        id: stateKey,
         toolName,
         args: argsRec,
         nowMs,
@@ -442,7 +717,7 @@ export class MetricsCollector {
 
     const targetSummary = summarizeToolTarget(toolName, argsRec);
     const item: ToolActivityItem = {
-      id: params.toolCallId,
+      id: stateKey,
       name: toolName,
       status: 'running',
       symbol: '◐',
@@ -451,23 +726,31 @@ export class MetricsCollector {
     };
     if (targetSummary) item.targetSummary = targetSummary;
 
-    this.activeTools.set(params.toolCallId, item);
+    this.activeTools.set(stateKey, item);
   }
 
   /**
-   * 记录工具调用结束（仅当存在对应活跃工具/子代理时移入最近记录，防止双事件重复计数）
+   * 记录工具调用结束（仅当存在对应活跃工具/子代理时移入最近记录，防止双事件重复计数；
+   * 若 isError === true 则回滚 onToolStart 的乐观 Todo 修改；若 !isError 则应用权威 details / 磁盘文件 / 入参）
    */
   public onToolEnd(params: {
     toolCallId: string;
     toolName?: string;
+    args?: unknown;
+    result?: unknown;
+    details?: unknown;
+    cwd?: string;
     isError?: boolean;
     nowMs?: number;
   }): void {
     const nowMs = params.nowMs ?? Date.now();
-    const status: ActivityStatus = params.isError ? 'error' : 'completed';
+    const isError = Boolean(params.isError);
+    const status: ActivityStatus = isError ? 'error' : 'completed';
     const cleanId = params.toolCallId.trim();
 
     if (cleanId && this.activeAgents.has(cleanId)) {
+      this.activeToolMeta.delete(cleanId);
+      this.preToolTodos.delete(cleanId);
       this.onSubagentEnd({
         id: cleanId,
         status,
@@ -509,23 +792,66 @@ export class MetricsCollector {
       }
     }
 
-    if (!matchedId) {
+    const stateKey = matchedId ?? cleanId;
+    const storedMeta =
+      (matchedId ? this.activeToolMeta.get(matchedId) : undefined) ??
+      (cleanId ? this.activeToolMeta.get(cleanId) : undefined);
+
+    if (matchedId) {
+      this.activeToolMeta.delete(matchedId);
+    }
+    if (cleanId) {
+      this.activeToolMeta.delete(cleanId);
+    }
+
+    const existingTool = matchedId ? this.activeTools.get(matchedId) : undefined;
+    const effectiveToolName = (
+      params.toolName?.trim() ||
+      storedMeta?.toolName ||
+      existingTool?.name ||
+      ''
+    ).trim();
+    const effectiveArgs = asRecord(params.args) ?? storedMeta?.args ?? null;
+
+    if (isError) {
+      if (stateKey) {
+        this.restorePreToolTodoState(stateKey);
+        this.preToolTodos.delete(stateKey);
+      }
+    } else {
+      if (effectiveToolName || params.details !== undefined || params.result !== undefined) {
+        if (stateKey) {
+          this.restorePreToolTodoState(stateKey);
+        }
+        this.applyTodoUpdateFromTool({
+          toolName: effectiveToolName,
+          args: effectiveArgs,
+          result: params.result,
+          details: params.details,
+          cwd: params.cwd ?? this.cwd,
+        });
+      }
+      if (stateKey) {
+        this.preToolTodos.delete(stateKey);
+      }
+    }
+
+    if (!matchedId || !existingTool) {
       return;
     }
 
-    const existing = this.activeTools.get(matchedId)!;
     this.activeTools.delete(matchedId);
 
     const completedItem: ToolActivityItem = {
       id: matchedId,
-      name: existing.name,
-      ...(existing.targetSummary ? { targetSummary: existing.targetSummary } : {}),
+      name: existingTool.name,
+      ...(existingTool.targetSummary ? { targetSummary: existingTool.targetSummary } : {}),
       status,
       symbol: statusToSymbol(status),
-      count: this.toolCounts.get(existing.name) ?? existing.count,
-      startedAtMs: existing.startedAtMs,
+      count: this.toolCounts.get(existingTool.name) ?? existingTool.count,
+      startedAtMs: existingTool.startedAtMs,
       endedAtMs: nowMs,
-      elapsedMs: Math.max(0, nowMs - existing.startedAtMs),
+      elapsedMs: Math.max(0, nowMs - existingTool.startedAtMs),
     };
 
     this.recentTools.unshift(completedItem);
@@ -535,10 +861,106 @@ export class MetricsCollector {
   }
 
   /**
+   * 暂存无显式 id/toolCallId 的 before_subagent_spawn 元数据（带 TTL），
+   * 待紧随其后的 task/subagent 工具 tool_execution_start 时合入真实 toolCallId，避免幽灵子代理滞留
+   */
+  public enqueuePendingSubagent(params: {
+    name?: string;
+    role?: string;
+    model?: string;
+    thinkingLevel?: string;
+    taskSummary?: string;
+    args?: Record<string, unknown> | null;
+    nowMs?: number;
+  }): void {
+    const nowMs = params.nowMs ?? Date.now();
+    this.pruneExpiredPendingSubagents(nowMs);
+    this.pendingSubagentSpawns.push({
+      ...(params.name ? { name: params.name } : {}),
+      ...(params.role ? { role: params.role } : {}),
+      ...(params.model ? { model: params.model } : {}),
+      ...(params.thinkingLevel ? { thinkingLevel: params.thinkingLevel } : {}),
+      ...(params.taskSummary ? { taskSummary: params.taskSummary } : {}),
+      ...(params.args ? { args: params.args } : {}),
+      createdAtMs: nowMs,
+    });
+  }
+
+  private pruneExpiredPendingSubagents(nowMs: number): void {
+    for (let i = this.pendingSubagentSpawns.length - 1; i >= 0; i -= 1) {
+      const item = this.pendingSubagentSpawns[i]!;
+      if (nowMs - item.createdAtMs > PENDING_SUBAGENT_TTL_MS) {
+        this.pendingSubagentSpawns.splice(i, 1);
+      }
+    }
+  }
+
+  private consumeMatchingPendingSubagent(
+    candidateRole: string | undefined,
+    candidateName: string | undefined,
+    nowMs: number
+  ): PendingSubagentMeta | undefined {
+    this.pruneExpiredPendingSubagents(nowMs);
+    if (this.pendingSubagentSpawns.length === 0) return undefined;
+
+    if (candidateRole || candidateName) {
+      const idx = this.pendingSubagentSpawns.findIndex(
+        (p) =>
+          (candidateRole && (p.role === candidateRole || p.name === candidateRole)) ||
+          (candidateName && (p.name === candidateName || p.role === candidateName))
+      );
+      if (idx >= 0) {
+        return this.pendingSubagentSpawns.splice(idx, 1)[0];
+      }
+    }
+    return this.pendingSubagentSpawns.shift();
+  }
+
+  private consumePendingBindActiveAgent(
+    candidateRole: string | undefined,
+    candidateName: string | undefined,
+    nowMs: number
+  ): AgentActivityItem | undefined {
+    if (this.pendingBindAgentIds.size === 0) return undefined;
+
+    let fallbackId: string | undefined;
+    for (const anonId of Array.from(this.pendingBindAgentIds)) {
+      const item = this.activeAgents.get(anonId);
+      if (!item) {
+        this.pendingBindAgentIds.delete(anonId);
+        continue;
+      }
+      if (nowMs - item.startedAtMs > PENDING_SUBAGENT_TTL_MS) {
+        continue;
+      }
+      if (!fallbackId) {
+        fallbackId = anonId;
+      }
+      if (
+        (candidateRole && (item.role === candidateRole || item.name === candidateRole)) ||
+        (candidateName && (item.name === candidateName || item.role === candidateName))
+      ) {
+        this.activeAgents.delete(anonId);
+        this.pendingBindAgentIds.delete(anonId);
+        return item;
+      }
+    }
+
+    if (fallbackId) {
+      const item = this.activeAgents.get(fallbackId);
+      this.activeAgents.delete(fallbackId);
+      this.pendingBindAgentIds.delete(fallbackId);
+      return item;
+    }
+    return undefined;
+  }
+
+  /**
    * 记录 Subagent 启动（兼容 pi subagent 工具与 omp before_subagent_spawn / task 工具）
    */
   public onSubagentStart(params: {
     id: string;
+    pendingBind?: boolean;
     name?: string;
     role?: string;
     model?: string;
@@ -549,10 +971,57 @@ export class MetricsCollector {
     nowMs?: number;
   }): void {
     const nowMs = params.nowMs ?? Date.now();
-    const args = params.args ?? null;
+    const cleanId = params.id.trim();
+    if (!cleanId) {
+      this.enqueuePendingSubagent({
+        ...(params.name ? { name: params.name } : {}),
+        ...(params.role ? { role: params.role } : {}),
+        ...(params.model ? { model: params.model } : {}),
+        ...(params.thinkingLevel ? { thinkingLevel: params.thinkingLevel } : {}),
+        ...(params.taskSummary ? { taskSummary: params.taskSummary } : {}),
+        ...(params.args ? { args: params.args } : {}),
+        nowMs,
+      });
+      return;
+    }
+
+    const isPendingBind =
+      params.pendingBind === true || cleanId.startsWith('subagent-anon-');
+    const rawArgs = params.args ?? null;
+
+    const directRole =
+      params.role ??
+      (typeof rawArgs?.role === 'string'
+        ? rawArgs.role
+        : typeof rawArgs?.agent === 'string'
+          ? rawArgs.agent
+          : typeof rawArgs?.subagent_type === 'string'
+            ? rawArgs.subagent_type
+            : undefined);
+
+    const directName =
+      params.name ??
+      directRole ??
+      (typeof rawArgs?.name === 'string' ? rawArgs.name : undefined);
+
+    // 若当前是带真实 toolCallId 的 task/subagent 启动，优先原地升级 activeAgents 中待绑定的 before_subagent_spawn 条目
+    const upgradedFromPendingBind =
+      !isPendingBind && !this.activeAgents.has(cleanId)
+        ? this.consumePendingBindActiveAgent(directRole, directName, nowMs)
+        : undefined;
+
+    const existing = this.activeAgents.get(cleanId) ?? upgradedFromPendingBind;
+
+    const pendingMeta = existing
+      ? undefined
+      : this.consumeMatchingPendingSubagent(directRole, directName, nowMs);
+
+    const args = rawArgs ?? pendingMeta?.args ?? null;
 
     const role =
-      params.role ??
+      directRole ??
+      pendingMeta?.role ??
+      existing?.role ??
       (typeof args?.role === 'string'
         ? args.role
         : typeof args?.agent === 'string'
@@ -562,16 +1031,28 @@ export class MetricsCollector {
             : undefined);
 
     const name =
-      params.name ??
+      directName ??
       role ??
+      pendingMeta?.name ??
+      existing?.name ??
       (typeof args?.name === 'string' ? args.name : params.toolName ?? 'subagent');
 
     const model =
       params.model ??
+      (typeof rawArgs?.model === 'string' ? rawArgs.model : undefined) ??
+      pendingMeta?.model ??
+      existing?.model ??
       (typeof args?.model === 'string' ? args.model : undefined);
 
     const thinkingLevel =
       params.thinkingLevel ??
+      (typeof rawArgs?.thinkingLevel === 'string'
+        ? rawArgs.thinkingLevel
+        : typeof rawArgs?.effort === 'string'
+          ? rawArgs.effort
+          : undefined) ??
+      pendingMeta?.thinkingLevel ??
+      existing?.thinkingLevel ??
       (typeof args?.thinkingLevel === 'string'
         ? args.thinkingLevel
         : typeof args?.effort === 'string'
@@ -580,6 +1061,15 @@ export class MetricsCollector {
 
     const rawTask =
       params.taskSummary ??
+      (typeof rawArgs?.description === 'string'
+        ? rawArgs.description
+        : typeof rawArgs?.task === 'string'
+          ? rawArgs.task
+          : typeof rawArgs?.prompt === 'string'
+            ? rawArgs.prompt
+            : undefined) ??
+      pendingMeta?.taskSummary ??
+      existing?.taskSummary ??
       (typeof args?.description === 'string'
         ? args.description
         : typeof args?.task === 'string'
@@ -596,7 +1086,7 @@ export class MetricsCollector {
         : undefined;
 
     const agentItem: AgentActivityItem = {
-      id: params.id,
+      id: cleanId,
       name,
       ...(role ? { role } : {}),
       ...(model ? { model } : {}),
@@ -604,11 +1094,16 @@ export class MetricsCollector {
       ...(taskSummary ? { taskSummary } : {}),
       status: 'running',
       symbol: '◐',
-      startedAtMs: nowMs,
-      elapsedMs: 0,
+      startedAtMs: existing ? existing.startedAtMs : nowMs,
+      elapsedMs: existing ? Math.max(0, nowMs - existing.startedAtMs) : 0,
     };
 
-    this.activeAgents.set(params.id, agentItem);
+    this.activeAgents.set(cleanId, agentItem);
+    if (isPendingBind) {
+      this.pendingBindAgentIds.add(cleanId);
+    } else {
+      this.pendingBindAgentIds.delete(cleanId);
+    }
   }
 
   public onSubagentEnd(params: {
@@ -619,6 +1114,7 @@ export class MetricsCollector {
     nowMs?: number;
   }): void {
     const nowMs = params.nowMs ?? Date.now();
+    this.pruneExpiredPendingSubagents(nowMs);
     const cleanId = params.id.trim();
     let targetId: string | undefined =
       cleanId && this.activeAgents.has(cleanId) ? cleanId : undefined;
@@ -640,11 +1136,18 @@ export class MetricsCollector {
       }
     }
 
-    if (!targetId) return;
+    if (!targetId) {
+      // 若无活跃子代理但有未消费的匹配 pending spawn，一并清理
+      if (!cleanId && this.pendingSubagentSpawns.length > 0) {
+        this.consumeMatchingPendingSubagent(params.role, params.name, nowMs);
+      }
+      return;
+    }
     const existing = this.activeAgents.get(targetId);
     if (!existing) return;
 
     this.activeAgents.delete(targetId);
+    this.pendingBindAgentIds.delete(targetId);
     const status = params.status ?? 'completed';
     const finished: AgentActivityItem = {
       ...existing,
@@ -735,14 +1238,61 @@ export class MetricsCollector {
   }
 
   /**
-   * 在 session_start / session_switch 时从宿主 sessionManager.getEntries()
+   * 在 session_start / session_switch / session_tree 时从宿主 sessionManager.getBranch() / getEntries()
    * 恢复历史轮次的 token、cost、compactions、model、thinkingLevel 和 todos
    */
-  public reconstructFromSessionEntries(entries: unknown[]): void {
+  public reconstructFromSessionEntries(entries: readonly unknown[]): void {
     this.reset();
     if (!Array.isArray(entries)) return;
 
-    for (const rawEntry of entries) {
+    // 1. 从最后一个 type === 'reset_boundary' 之后开始重放
+    let lastResetIdx = -1;
+    for (let i = 0; i < entries.length; i += 1) {
+      const rec = asRecord(entries[i]);
+      if (rec && rec.type === 'reset_boundary') {
+        lastResetIdx = i;
+      }
+    }
+    const effectiveEntries =
+      lastResetIdx >= 0 ? entries.slice(lastResetIdx + 1) : entries;
+
+    // 2. 预扫描 toolResult 的 toolCallId，以便将 assistant 中的 toolCall 与随后的 toolResult 关联（并跳过 isError: true 的失败调用）
+    const toolResultCallIds = new Set<string>();
+    for (const rawEntry of effectiveEntries) {
+      const entry = asRecord(rawEntry);
+      if (!entry) continue;
+      const entryType = typeof entry.type === 'string' ? entry.type : '';
+      const msg = asRecord(entry.message) ?? entry;
+      const role = typeof msg.role === 'string' ? msg.role : entryType;
+      if (
+        role === 'toolResult' ||
+        role === 'tool_result' ||
+        role === 'tool' ||
+        entryType === 'toolResult' ||
+        entryType === 'tool_result'
+      ) {
+        const callId =
+          typeof msg.toolCallId === 'string' && msg.toolCallId.trim()
+            ? msg.toolCallId.trim()
+            : typeof entry.toolCallId === 'string' && entry.toolCallId.trim()
+              ? entry.toolCallId.trim()
+              : typeof msg.id === 'string' && msg.id.trim()
+                ? msg.id.trim()
+                : typeof entry.id === 'string' && entry.id.trim()
+                  ? entry.id.trim()
+                  : '';
+        if (callId) {
+          toolResultCallIds.add(callId);
+        }
+      }
+    }
+
+    const toolCallsById = new Map<
+      string,
+      { toolName: string; args: Record<string, unknown> | null }
+    >();
+
+    for (const rawEntry of effectiveEntries) {
       const entry = asRecord(rawEntry);
       if (!entry) continue;
 
@@ -773,9 +1323,74 @@ export class MetricsCollector {
         continue;
       }
 
+      if (entryType === 'custom') {
+        const customType =
+          typeof entry.customType === 'string'
+            ? entry.customType
+            : typeof entry.name === 'string'
+              ? entry.name
+              : '';
+        const dataRec = asRecord(entry.data) ?? asRecord(entry.details);
+        if (customType === 'user_todo_edit' && dataRec) {
+          this.applyAuthoritativeTodoDetails(dataRec);
+        }
+        continue;
+      }
+
       // 处理 message entry (可能是 { type: 'message', message: {...} } 或直接是 message 对象)
       const msg = asRecord(entry.message) ?? entry;
       const role = typeof msg.role === 'string' ? msg.role : entryType;
+
+      if (
+        role === 'toolResult' ||
+        role === 'tool_result' ||
+        role === 'tool' ||
+        entryType === 'toolResult' ||
+        entryType === 'tool_result'
+      ) {
+        const isError = Boolean(
+          msg.isError ?? entry.isError ?? msg.error ?? entry.error
+        );
+        if (isError) {
+          continue;
+        }
+
+        const callId =
+          typeof msg.toolCallId === 'string' && msg.toolCallId.trim()
+            ? msg.toolCallId.trim()
+            : typeof entry.toolCallId === 'string' && entry.toolCallId.trim()
+              ? entry.toolCallId.trim()
+              : typeof msg.id === 'string' && msg.id.trim()
+                ? msg.id.trim()
+                : typeof entry.id === 'string' && entry.id.trim()
+                  ? entry.id.trim()
+                  : '';
+
+        const pairedCall = callId ? toolCallsById.get(callId) : undefined;
+        const tName =
+          (typeof msg.toolName === 'string' && msg.toolName.trim()
+            ? msg.toolName.trim()
+            : typeof entry.toolName === 'string' && entry.toolName.trim()
+              ? entry.toolName.trim()
+              : typeof msg.name === 'string' && msg.name.trim()
+                ? msg.name.trim()
+                : pairedCall?.toolName) ?? '';
+        const tArgs =
+          asRecord(msg.args ?? msg.input ?? msg.arguments ?? entry.args) ??
+          pairedCall?.args ??
+          null;
+        const details = msg.details ?? entry.details ?? msg.data ?? entry.data;
+        const result = msg.result ?? msg.content ?? entry.result;
+
+        this.applyTodoUpdateFromTool({
+          toolName: tName,
+          args: tArgs,
+          details,
+          result,
+          cwd: this.cwd,
+        });
+        continue;
+      }
 
       if (role === 'assistant') {
         const provider =
@@ -862,10 +1477,24 @@ export class MetricsCollector {
                     ? b.toolName
                     : '';
               const tArgs = asRecord(b.arguments ?? b.input ?? b.args);
+              const callId =
+                typeof b.id === 'string' && b.id.trim()
+                  ? b.id.trim()
+                  : typeof b.toolCallId === 'string' && b.toolCallId.trim()
+                    ? b.toolCallId.trim()
+                    : '';
               if (tName) {
                 this.toolCounts.set(tName, (this.toolCounts.get(tName) ?? 0) + 1);
-                this.inspectTodoArgs(tName, tArgs);
                 this.inspectSkillArgs(tName, tArgs);
+                if (callId && toolResultCallIds.has(callId)) {
+                  toolCallsById.set(callId, { toolName: tName, args: tArgs });
+                } else if (!b.isError) {
+                  this.applyTodoUpdateFromTool({
+                    toolName: tName,
+                    args: tArgs,
+                    cwd: this.cwd,
+                  });
+                }
               }
             }
           }
@@ -930,11 +1559,18 @@ export class MetricsCollector {
     this.speedTracker.reset();
     this.lastCacheReplyAtMs = null;
     this.activeTools.clear();
+    this.activeToolMeta.clear();
     this.recentTools.length = 0;
     this.toolCounts.clear();
     this.activeAgents.clear();
+    this.pendingBindAgentIds.clear();
+    this.pendingSubagentSpawns.length = 0;
     this.recentAgents.length = 0;
     this.todos = { completed: 0, total: 0, currentTask: null };
+    this.todoItems = [];
+    this.todoSeq = 0;
+    this.preToolTodos.clear();
+    this.markdownFileCache.clear();
     this.skills.clear();
     this.compactions = 0;
     this.sessionStartedAtMs = Date.now();
@@ -956,14 +1592,711 @@ export class MetricsCollector {
     return false;
   }
 
-  private inspectTodoArgs(toolName: string, args: Record<string, unknown> | null): void {
+  private normalizeTodoStatus(
+    rawStatus: unknown,
+    doneFlag?: boolean,
+    inProgressFlag?: boolean
+  ): 'pending' | 'in_progress' | 'completed' | 'deleted' {
+    const s = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
+    if (s === 'deleted' || s === 'removed') {
+      return 'deleted';
+    }
+    if (
+      doneFlag ||
+      s === 'completed' ||
+      s === 'complete' ||
+      s === 'done' ||
+      s === 'cancelled' ||
+      s === 'canceled' ||
+      s === 'abandoned'
+    ) {
+      return 'completed';
+    }
+    if (
+      inProgressFlag ||
+      s === 'in_progress' ||
+      s === 'in-progress' ||
+      s === 'inprogress' ||
+      s === 'running' ||
+      s === 'active' ||
+      s === 'doing' ||
+      s === 'started'
+    ) {
+      return 'in_progress';
+    }
+    return 'pending';
+  }
+
+  private extractTodoItemText(item: Record<string, unknown>): string {
+    const candidate =
+      item.content ??
+      item.title ??
+      item.task ??
+      item.text ??
+      item.subject ??
+      item.name ??
+      item.description ??
+      item.label;
+    return typeof candidate === 'string' ? candidate.trim() : '';
+  }
+
+  private parseRawTodoNode(
+    rawNode: unknown,
+    defaultPhase?: string
+  ): InternalTodoItem | null {
+    if (typeof rawNode === 'string') {
+      const clean = rawNode.trim();
+      if (!clean) return null;
+      return {
+        id: String(++this.todoSeq),
+        ...(defaultPhase ? { phase: defaultPhase } : {}),
+        text: clean,
+        status: 'pending',
+      };
+    }
+
+    const rec = asRecord(rawNode);
+    if (!rec) return null;
+
+    const status = this.normalizeTodoStatus(
+      rec.status ?? rec.state,
+      Boolean(rec.completed) || Boolean(rec.done),
+      Boolean(rec.inProgress) || Boolean(rec.active)
+    );
+    if (status === 'deleted') {
+      return null;
+    }
+
+    const text = this.extractTodoItemText(rec);
+    const id =
+      rec.id !== undefined && rec.id !== null && String(rec.id).trim() !== ''
+        ? String(rec.id).trim()
+        : rec.taskId !== undefined && rec.taskId !== null && String(rec.taskId).trim() !== ''
+          ? String(rec.taskId).trim()
+          : String(++this.todoSeq);
+    const phase =
+      typeof rec.phase === 'string' && rec.phase.trim()
+        ? rec.phase.trim()
+        : defaultPhase;
+
+    return {
+      id,
+      ...(phase ? { phase } : {}),
+      text,
+      status,
+    };
+  }
+
+  private recomputeTodoSnapshot(): void {
+    const total = this.todoItems.length;
+    if (total === 0) {
+      this.todos = { completed: 0, total: 0, currentTask: null };
+      return;
+    }
+
+    let completed = 0;
+    let firstInProgress: string | null = null;
+    let firstPending: string | null = null;
+
+    for (const item of this.todoItems) {
+      if (item.status === 'completed') {
+        completed += 1;
+      } else if (item.status === 'in_progress') {
+        if (firstInProgress === null && item.text) {
+          firstInProgress = item.text;
+        }
+      } else if (item.status === 'pending') {
+        if (firstPending === null && item.text) {
+          firstPending = item.text;
+        }
+      }
+    }
+
+    const currentTask =
+      completed >= total ? null : (firstInProgress ?? firstPending ?? null);
+
+    this.todos = {
+      completed,
+      total,
+      currentTask,
+    };
+  }
+
+  private parsePhasesList(phases: unknown[]): InternalTodoItem[] {
+    const parsed: InternalTodoItem[] = [];
+    for (const rawPhase of phases) {
+      const phaseRec = asRecord(rawPhase);
+      if (!phaseRec) continue;
+      const phaseName =
+        typeof phaseRec.phase === 'string'
+          ? phaseRec.phase.trim()
+          : typeof phaseRec.name === 'string'
+            ? phaseRec.name.trim()
+            : typeof phaseRec.title === 'string'
+              ? phaseRec.title.trim()
+              : undefined;
+      const rawItems = Array.isArray(phaseRec.items)
+        ? phaseRec.items
+        : Array.isArray(phaseRec.tasks)
+          ? phaseRec.tasks
+          : Array.isArray(phaseRec.todos)
+            ? phaseRec.todos
+            : null;
+      if (rawItems) {
+        for (const rawItem of rawItems) {
+          const item = this.parseRawTodoNode(rawItem, phaseName);
+          if (item) {
+            parsed.push(item);
+          }
+        }
+      } else {
+        const directItem = this.parseRawTodoNode(phaseRec, phaseName);
+        if (directItem && directItem.text) {
+          parsed.push(directItem);
+        }
+      }
+    }
+    return parsed;
+  }
+
+  private applyAuthoritativeTodoDetails(
+    detailsRec: Record<string, unknown> | null
+  ): boolean {
+    if (!detailsRec) return false;
+
+    if (Array.isArray(detailsRec.phases)) {
+      this.todoItems = this.parsePhasesList(detailsRec.phases);
+      this.recomputeTodoSnapshot();
+      return true;
+    }
+
+    const rawTasks = Array.isArray(detailsRec.tasks)
+      ? detailsRec.tasks
+      : Array.isArray(detailsRec.todos)
+        ? detailsRec.todos
+        : null;
+
+    if (rawTasks) {
+      const parsed: InternalTodoItem[] = [];
+      for (const rawNode of rawTasks) {
+        const item = this.parseRawTodoNode(rawNode);
+        if (item) {
+          parsed.push(item);
+        }
+      }
+      this.todoItems = parsed;
+      this.recomputeTodoSnapshot();
+      return true;
+    }
+
+    return false;
+  }
+
+  private findTodoIndicesByTarget(args: Record<string, unknown>): number[] {
+    const indices = new Set<number>();
+
+    const matchSingleKey = (val: unknown): void => {
+      if (val === undefined || val === null) return;
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        // 优先匹配 id === String(val)，否则按 1-based 或 0-based 索引匹配
+        const byId = this.todoItems.findIndex((it) => it.id === String(val));
+        if (byId >= 0) {
+          indices.add(byId);
+          return;
+        }
+        const oneBased = val - 1;
+        if (oneBased >= 0 && oneBased < this.todoItems.length) {
+          indices.add(oneBased);
+          return;
+        }
+        if (val >= 0 && val < this.todoItems.length) {
+          indices.add(val);
+        }
+        return;
+      }
+
+      if (typeof val === 'string') {
+        const clean = val.trim();
+        if (!clean) return;
+        const byId = this.todoItems.findIndex((it) => it.id === clean);
+        if (byId >= 0) {
+          indices.add(byId);
+          return;
+        }
+        if (/^\d+$/.test(clean)) {
+          const num = Number(clean);
+          const oneBased = num - 1;
+          if (oneBased >= 0 && oneBased < this.todoItems.length) {
+            indices.add(oneBased);
+            return;
+          }
+        }
+        const byText = this.todoItems.findIndex(
+          (it) =>
+            it.text === clean ||
+            it.text.toLowerCase().includes(clean.toLowerCase())
+        );
+        if (byText >= 0) {
+          indices.add(byText);
+        }
+      }
+    };
+
+    for (const k of ['id', 'taskId', 'index', 'idx', 'item', 'target', 'match', 'text']) {
+      if (args[k] !== undefined) {
+        matchSingleKey(args[k]);
+      }
+    }
+    for (const arrKey of ['ids', 'indices', 'items', 'targets']) {
+      if (Array.isArray(args[arrKey])) {
+        for (const elem of args[arrKey] as unknown[]) {
+          matchSingleKey(elem);
+        }
+      }
+    }
+
+    return Array.from(indices).sort((a, b) => a - b);
+  }
+
+  private applyOmpTodoOpArgs(args: Record<string, unknown>, rawOp: string): void {
+    const op = rawOp.trim().toLowerCase();
+
+    if (op === 'clear' || op === 'reset') {
+      this.todoItems = [];
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    if (op === 'init') {
+      if (Array.isArray(args.list)) {
+        this.todoItems = this.parsePhasesList(args.list);
+      } else if (Array.isArray(args.phases)) {
+        this.todoItems = this.parsePhasesList(args.phases);
+      } else if (Array.isArray(args.items) || Array.isArray(args.todos) || Array.isArray(args.tasks)) {
+        const arr = (args.items ?? args.todos ?? args.tasks) as unknown[];
+        const phase = typeof args.phase === 'string' ? args.phase.trim() : undefined;
+        const parsed: InternalTodoItem[] = [];
+        for (const elem of arr) {
+          const item = this.parseRawTodoNode(elem, phase);
+          if (item) parsed.push(item);
+        }
+        this.todoItems = parsed;
+      } else {
+        this.todoItems = [];
+      }
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    if (op === 'append' || op === 'add') {
+      const phase = typeof args.phase === 'string' ? args.phase.trim() : undefined;
+      if (Array.isArray(args.list)) {
+        this.todoItems.push(...this.parsePhasesList(args.list));
+      } else if (Array.isArray(args.items) || Array.isArray(args.todos) || Array.isArray(args.tasks)) {
+        const arr = (args.items ?? args.todos ?? args.tasks) as unknown[];
+        for (const elem of arr) {
+          const item = this.parseRawTodoNode(elem, phase);
+          if (item) this.todoItems.push(item);
+        }
+      } else {
+        const single = this.parseRawTodoNode(
+          args.item ?? args.text ?? args.content ?? args.title ?? args,
+          phase
+        );
+        if (single && single.text) {
+          this.todoItems.push(single);
+        }
+      }
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    if (op === 'start') {
+      const matched = this.findTodoIndicesByTarget(args);
+      if (matched.length > 0) {
+        for (const idx of matched) {
+          const target = this.todoItems[idx];
+          if (target) target.status = 'in_progress';
+        }
+      } else {
+        const firstPending = this.todoItems.find((it) => it.status === 'pending');
+        if (firstPending) {
+          firstPending.status = 'in_progress';
+        }
+      }
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    if (
+      op === 'done' ||
+      op === 'complete' ||
+      op === 'completed' ||
+      op === 'finish' ||
+      op === 'abandon' ||
+      op === 'abandoned'
+    ) {
+      const matched = this.findTodoIndicesByTarget(args);
+      if (matched.length > 0) {
+        for (const idx of matched) {
+          const target = this.todoItems[idx];
+          if (target) target.status = 'completed';
+        }
+      } else {
+        const active =
+          this.todoItems.find((it) => it.status === 'in_progress') ??
+          this.todoItems.find((it) => it.status === 'pending');
+        if (active) {
+          active.status = 'completed';
+        }
+      }
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    if (op === 'rm' || op === 'remove' || op === 'delete' || op === 'drop') {
+      const hasEmptyListArg =
+        (Array.isArray(args.list) && args.list.length === 0) ||
+        (Array.isArray(args.items) && args.items.length === 0) ||
+        (Array.isArray(args.todos) && args.todos.length === 0) ||
+        (Array.isArray(args.tasks) && args.tasks.length === 0);
+
+      if (args.all === true || (op === 'drop' && hasEmptyListArg)) {
+        this.todoItems = [];
+        this.recomputeTodoSnapshot();
+        return;
+      }
+
+      if (typeof args.phase === 'string' && args.phase.trim()) {
+        const targetPhase = args.phase.trim().toLowerCase();
+        this.todoItems = this.todoItems.filter(
+          (it) => (it.phase ?? '').toLowerCase() !== targetPhase
+        );
+        this.recomputeTodoSnapshot();
+        return;
+      }
+
+      const matched = this.findTodoIndicesByTarget(args);
+      if (matched.length > 0) {
+        for (let i = matched.length - 1; i >= 0; i -= 1) {
+          this.todoItems.splice(matched[i]!, 1);
+        }
+      } else if (op === 'drop') {
+        this.todoItems = [];
+      }
+      this.recomputeTodoSnapshot();
+    }
+  }
+
+  private applyPlanGuardActionArgs(
+    args: Record<string, unknown>,
+    rawAction: string
+  ): void {
+    const action = rawAction.trim().toLowerCase();
+
+    if (action === 'clear' || action === 'reset') {
+      this.todoItems = [];
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    const listArg = Array.isArray(args.tasks)
+      ? args.tasks
+      : Array.isArray(args.todos)
+        ? args.todos
+        : Array.isArray(args.items)
+          ? args.items
+          : null;
+
+    if (action === 'create') {
+      if (listArg) {
+        if (listArg.length === 0) {
+          this.todoItems = [];
+        } else {
+          const parsed: InternalTodoItem[] = [];
+          for (const rawNode of listArg) {
+            const item = this.parseRawTodoNode(rawNode);
+            if (item) parsed.push(item);
+          }
+          this.todoItems = parsed;
+        }
+      } else {
+        const single = this.parseRawTodoNode(args);
+        if (single && single.text) {
+          this.todoItems.push(single);
+        }
+      }
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    if (action === 'update') {
+      if (listArg) {
+        if (listArg.length === 0) {
+          this.todoItems = [];
+        } else {
+          for (const rawNode of listArg) {
+            const rec = asRecord(rawNode);
+            if (!rec) continue;
+            this.upsertSingleTodoFromRecord(rec);
+          }
+        }
+      } else {
+        this.upsertSingleTodoFromRecord(args);
+      }
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    if (action === 'delete' || action === 'remove') {
+      if (args.all === true || (listArg && listArg.length === 0)) {
+        this.todoItems = [];
+        this.recomputeTodoSnapshot();
+        return;
+      }
+      const matched = this.findTodoIndicesByTarget(args);
+      if (matched.length > 0) {
+        for (let i = matched.length - 1; i >= 0; i -= 1) {
+          this.todoItems.splice(matched[i]!, 1);
+        }
+      } else if (this.todoItems.length === 1) {
+        this.todoItems = [];
+      }
+      this.recomputeTodoSnapshot();
+    }
+  }
+
+  private upsertSingleTodoFromRecord(rec: Record<string, unknown>): void {
+    const status = this.normalizeTodoStatus(
+      rec.status ?? rec.state,
+      Boolean(rec.completed) || Boolean(rec.done),
+      Boolean(rec.inProgress) || Boolean(rec.active)
+    );
+    const matched = this.findTodoIndicesByTarget(rec);
+
+    if (status === 'deleted') {
+      for (let i = matched.length - 1; i >= 0; i -= 1) {
+        this.todoItems.splice(matched[i]!, 1);
+      }
+      return;
+    }
+
+    const newText = this.extractTodoItemText(rec);
+    if (matched.length > 0) {
+      for (const idx of matched) {
+        const existing = this.todoItems[idx];
+        if (!existing) continue;
+        if (
+          rec.status !== undefined ||
+          rec.state !== undefined ||
+          rec.completed !== undefined ||
+          rec.done !== undefined ||
+          rec.inProgress !== undefined ||
+          rec.active !== undefined
+        ) {
+          existing.status = status;
+        }
+        if (newText) {
+          existing.text = newText;
+        }
+      }
+    } else if (newText) {
+      const created = this.parseRawTodoNode(rec);
+      if (created) {
+        this.todoItems.push(created);
+      }
+    }
+  }
+
+  private applyMarkdownFileTodoUpdate(
+    rawFilePath: string,
+    args: Record<string, unknown> | null,
+    cwd: string
+  ): void {
+    const resolvedPath = path.isAbsolute(rawFilePath)
+      ? path.normalize(rawFilePath)
+      : path.resolve(cwd || this.cwd, rawFilePath);
+    const cacheKey = resolvedPath.replace(/\\/g, '/');
+
+    let diskMarkdown: string | null = null;
+    try {
+      if (fs.existsSync(resolvedPath)) {
+        const st = fs.statSync(resolvedPath);
+        if (st.isFile() && st.size <= MAX_TODO_MARKDOWN_BYTES) {
+          diskMarkdown = fs.readFileSync(resolvedPath, 'utf8');
+        }
+      }
+    } catch {
+      diskMarkdown = null;
+    }
+
+    // 提取本次编辑的局部替换对与 hint
+    const edits: Array<{ oldStr: string; newStr: string }> = [];
+    const pushPair = (oldVal: unknown, newVal: unknown): void => {
+      if (typeof oldVal === 'string' && typeof newVal === 'string') {
+        edits.push({ oldStr: oldVal, newStr: newVal });
+      }
+    };
+
+    if (args) {
+      pushPair(args.oldText, args.newText);
+      pushPair(args.old_string, args.new_string);
+      pushPair(args.Target, args.Replacement);
+      pushPair(args.target, args.replacement);
+      pushPair(args.TargetContent, args.ReplacementContent);
+
+      const editLists = [args.edits, args.replacements, args.ReplacementChunks];
+      for (const listCandidate of editLists) {
+        if (Array.isArray(listCandidate)) {
+          for (const elem of listCandidate) {
+            const rec = asRecord(elem);
+            if (!rec) continue;
+            pushPair(rec.oldText, rec.newText);
+            pushPair(rec.old_string, rec.new_string);
+            pushPair(rec.Target, rec.Replacement);
+            pushPair(rec.target, rec.replacement);
+            pushPair(rec.TargetContent, rec.ReplacementContent);
+          }
+        }
+      }
+    }
+
+    const lastHint =
+      edits.length > 0 ? edits[edits.length - 1]!.newStr : undefined;
+
+    let finalMarkdown: string | null = diskMarkdown;
+
+    if (finalMarkdown === null && args) {
+      const fullContent =
+        typeof args.content === 'string'
+          ? args.content
+          : typeof args.Content === 'string'
+            ? args.Content
+            : typeof args.new_content === 'string'
+              ? args.new_content
+              : null;
+
+      if (fullContent !== null) {
+        finalMarkdown = fullContent;
+      } else if (edits.length > 0) {
+        let base = this.markdownFileCache.get(cacheKey) ?? '';
+        if (!base) {
+          base = edits.map((e) => e.oldStr).join('\n');
+        }
+        for (const { oldStr, newStr } of edits) {
+          if (oldStr && base.includes(oldStr)) {
+            base = base.replace(oldStr, newStr);
+          } else if (newStr) {
+            base = base ? `${base}\n${newStr}` : newStr;
+          }
+        }
+        finalMarkdown = base;
+      }
+    }
+
+    if (finalMarkdown === null) return;
+
+    this.markdownFileCache.set(cacheKey, finalMarkdown);
+    const snapshot = extractMarkdownTodos(finalMarkdown, lastHint);
+    if (snapshot) {
+      this.todos = snapshot;
+    } else if (!finalMarkdown.trim()) {
+      this.todoItems = [];
+      this.todos = { completed: 0, total: 0, currentTask: null };
+    }
+  }
+
+  private applyTodoUpdateFromTool(params: {
+    toolName: string;
+    args: Record<string, unknown> | null;
+    result?: unknown;
+    details?: unknown;
+    cwd?: string;
+  }): void {
+    const lower = params.toolName.trim().toLowerCase();
+    const args = params.args;
+    const resultRec = asRecord(params.result);
+    const detailsRec =
+      asRecord(params.details) ??
+      asRecord(resultRec?.details) ??
+      asRecord(resultRec?.data);
+
+    // 1. 权威 details 优先（omp todo details.phases 或 pi @liziy/plan-guard details.tasks）
+    if (this.applyAuthoritativeTodoDetails(detailsRec)) {
+      return;
+    }
+
+    // 2. 文件型 Markdown Todo 监听 (write / edit / replace / ast_edit 命中 todo.md / tasks.md / plan.md)
+    if (FILE_MUTATION_TOOLS.has(lower)) {
+      const targetPath = extractToolFilePath(args);
+      if (targetPath && TODO_MARKDOWN_PATH_RE.test(targetPath)) {
+        this.applyMarkdownFileTodoUpdate(
+          targetPath,
+          args,
+          params.cwd ?? this.cwd
+        );
+      }
+      return;
+    }
+
     if (!args) return;
-    const lower = toolName.toLowerCase();
+
+    // 3. omp todo 的 op 操作 ("init"|"start"|"done"|"rm"|"drop"|"append"|"clear"|"abandon")
+    const rawOp =
+      typeof args.op === 'string'
+        ? args.op
+        : typeof args.operation === 'string'
+          ? args.operation
+          : null;
+    if (rawOp && (lower.includes('todo') || lower === 'plan')) {
+      this.applyOmpTodoOpArgs(args, rawOp);
+      return;
+    }
+
+    // 4. pi @liziy/plan-guard 的 action 操作 ("create"|"update"|"delete"|"clear")
+    const rawAction = typeof args.action === 'string' ? args.action : null;
+    if (
+      rawAction &&
+      (lower.includes('plan') || lower.includes('todo') || lower.includes('task'))
+    ) {
+      this.applyPlanGuardActionArgs(args, rawAction);
+      return;
+    }
+
+    // 5. TaskCreate / TaskUpdate
+    if (lower === 'taskcreate' || lower === 'task_create') {
+      const created = this.parseRawTodoNode(args);
+      if (created && created.text) {
+        this.todoItems.push(created);
+        this.recomputeTodoSnapshot();
+      }
+      return;
+    }
+
+    if (lower === 'taskupdate' || lower === 'task_update') {
+      this.upsertSingleTodoFromRecord(args);
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    // 6. TodoWrite 或通用 args.todos / args.items / args.tasks / args.phases
     if (
       !lower.includes('todo') &&
-      lower !== 'plan' &&
+      !lower.includes('plan') &&
       !Array.isArray(args.todos)
     ) {
+      return;
+    }
+
+    if (Array.isArray(args.phases)) {
+      this.todoItems = this.parsePhasesList(args.phases);
+      this.recomputeTodoSnapshot();
+      return;
+    }
+
+    if (Array.isArray(args.list) && (lower.includes('todo') || lower === 'plan')) {
+      this.todoItems = this.parsePhasesList(args.list);
+      this.recomputeTodoSnapshot();
       return;
     }
 
@@ -977,44 +2310,16 @@ export class MetricsCollector {
 
     if (!rawList) return;
 
-    let total = 0;
-    let completed = 0;
-    let currentTask: string | null = null;
-
+    const parsed: InternalTodoItem[] = [];
     for (const rawItem of rawList) {
-      const item = asRecord(rawItem);
-      if (!item) continue;
-      total += 1;
-      const status = typeof item.status === 'string' ? item.status.toLowerCase() : '';
-      const done =
-        Boolean(item.completed) ||
-        Boolean(item.done) ||
-        status === 'completed' ||
-        status === 'done' ||
-        status === 'cancelled';
-
-      if (done) {
-        completed += 1;
-      } else if (!currentTask) {
-        const text =
-          typeof item.content === 'string'
-            ? item.content
-            : typeof item.title === 'string'
-              ? item.title
-              : typeof item.task === 'string'
-                ? item.task
-                : typeof item.text === 'string'
-                  ? item.text
-                  : null;
-        if (text && (status === 'in_progress' || status === 'running' || !currentTask)) {
-          currentTask = text.trim();
-        }
+      const item = this.parseRawTodoNode(rawItem);
+      if (item) {
+        parsed.push(item);
       }
     }
 
-    if (total > 0) {
-      this.todos = { completed, total, currentTask };
-    }
+    this.todoItems = parsed;
+    this.recomputeTodoSnapshot();
   }
 
   private inspectSkillArgs(toolName: string, args: Record<string, unknown> | null): void {
@@ -1031,15 +2336,7 @@ export class MetricsCollector {
       return;
     }
 
-    const pathVal =
-      typeof args.path === 'string'
-        ? args.path
-        : typeof args.file_path === 'string'
-          ? args.file_path
-          : typeof args.Path === 'string'
-            ? args.Path
-            : null;
-
+    const pathVal = extractToolFilePath(args);
     if (pathVal) {
       const skillName = extractSkillNameFromPath(pathVal);
       if (skillName) {

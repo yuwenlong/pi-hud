@@ -86,6 +86,7 @@ export class HudSessionAdapter {
     setLanguage(this.config.language, options.env);
 
     this.metrics = new MetricsCollector();
+    this.metrics.setCwd(this.cwd);
 
     const rawConfigRec = asRecord(this.config);
     const providerOverrides =
@@ -333,6 +334,7 @@ export class HudSessionAdapter {
       ctx.sessionManager?.getCwd?.() || ctx.cwd || this.cwd;
     if (nextCwd && nextCwd !== this.cwd) {
       this.cwd = nextCwd;
+      this.metrics.setCwd(nextCwd);
       this.paths = resolveHudPaths(this.hostKind, this.env, nextCwd);
       this.config = loadHudConfig(this.paths);
       setLanguage(this.config.language, this.env);
@@ -342,6 +344,25 @@ export class HudSessionAdapter {
       this.scanEnvironmentIfNeeded(true);
     } else {
       this.scanEnvironmentIfNeeded(false);
+    }
+  }
+
+  /**
+   * 立即触发当前可见提供商的配额刷新（供窗口到期边界即时刷新调用）
+   */
+  public refreshQuotaNow(nowMs = Date.now()): void {
+    if (this.disposed) return;
+    const snap = this.metrics.getSnapshot(nowMs);
+    if (snap.model.provider && snap.model.provider !== 'unknown') {
+      this.quotaEngine.getSnapshot(
+        snap.model.provider,
+        snap.model.modelId,
+        nowMs
+      );
+    }
+    const quotaStyle = this.config.display?.quotaStyle;
+    if (quotaStyle === 'table' || quotaStyle === 'compact') {
+      this.quotaEngine.getAllConfiguredSnapshots();
     }
   }
 
@@ -531,7 +552,8 @@ export class HudSessionAdapter {
       this.processedMessageIds.clear();
       this.activeToolCallIds.clear();
 
-      const entries = ctx?.sessionManager?.getEntries?.();
+      const entries =
+        ctx?.sessionManager?.getBranch?.() ?? ctx?.sessionManager?.getEntries?.();
       if (Array.isArray(entries)) {
         this.metrics.reconstructFromSessionEntries(entries);
       } else {
@@ -749,7 +771,8 @@ export class HudSessionAdapter {
 
     const handleToolStart = (
       ev: Record<string, unknown>,
-      ctx?: HudExtensionContext
+      ctx?: HudExtensionContext,
+      isPreInterceptCall = false
     ): void => {
       if (ctx?.agent?.kind === 'sub') return;
       const toolCallId =
@@ -758,14 +781,6 @@ export class HudSessionAdapter {
           : typeof ev.id === 'string' && ev.id.trim()
             ? ev.id.trim()
             : `tool-anon-${++this.anonSeq}`;
-      if (this.activeToolCallIds.has(toolCallId)) return;
-      this.activeToolCallIds.add(toolCallId);
-      while (this.activeToolCallIds.size > 2_000) {
-        const oldest = this.activeToolCallIds.values().next();
-        if (oldest.done) break;
-        this.activeToolCallIds.delete(oldest.value);
-      }
-
       const toolName =
         typeof ev.toolName === 'string'
           ? ev.toolName
@@ -776,18 +791,41 @@ export class HudSessionAdapter {
       const parentToolCallId =
         typeof ev.parentToolCallId === 'string' ? ev.parentToolCallId : undefined;
 
+      if (this.activeToolCallIds.has(toolCallId)) {
+        // 若 tool_call 后 tool_execution_start 传入了改写后的 input，允许刷新该 toolCallId 的活跃工具入参
+        if (args !== undefined) {
+          this.metrics.onToolStart({
+            toolCallId,
+            toolName,
+            args,
+            deferTodoUntilEnd: isPreInterceptCall,
+            ...(parentToolCallId ? { parentToolCallId } : {}),
+          });
+          onStateChange(ctx);
+        }
+        return;
+      }
+
+      this.activeToolCallIds.add(toolCallId);
+      while (this.activeToolCallIds.size > 2_000) {
+        const oldest = this.activeToolCallIds.values().next();
+        if (oldest.done) break;
+        this.activeToolCallIds.delete(oldest.value);
+      }
+
       this.metrics.onToolStart({
         toolCallId,
         toolName,
         args,
+        deferTodoUntilEnd: isPreInterceptCall,
         ...(parentToolCallId ? { parentToolCallId } : {}),
       });
       this.syncFromContext(ctx);
       onStateChange(ctx);
     };
 
-    safeOn('tool_execution_start', handleToolStart);
-    safeOn('tool_call', handleToolStart);
+    safeOn('tool_execution_start', (ev, ctx) => handleToolStart(ev, ctx, false));
+    safeOn('tool_call', (ev, ctx) => handleToolStart(ev, ctx, true));
 
     const handleToolEnd = (
       ev: Record<string, unknown>,
@@ -810,19 +848,31 @@ export class HudSessionAdapter {
             ? ev.name
             : undefined;
       const isError = Boolean(ev.isError ?? ev.error);
+      const args = ev.args ?? ev.input ?? ev.arguments;
+      const resultRec = asRecord(ev.result);
+      const details =
+        ev.details ?? resultRec?.details ?? ev.data ?? resultRec?.data;
+      const result = ev.result ?? ev.output ?? ev.content;
 
       this.metrics.onToolEnd({
         toolCallId,
         ...(toolName ? { toolName } : {}),
+        ...(args !== undefined ? { args } : {}),
+        ...(result !== undefined ? { result } : {}),
+        ...(details !== undefined ? { details } : {}),
+        cwd: this.cwd,
         isError,
       });
 
+      const lowerTool = toolName?.toLowerCase() ?? '';
       if (
-        toolName &&
-        (toolName.includes('write') ||
-          toolName.includes('edit') ||
-          toolName.includes('bash') ||
-          toolName.includes('command'))
+        lowerTool &&
+        (lowerTool.includes('write') ||
+          lowerTool.includes('edit') ||
+          lowerTool.includes('replace') ||
+          lowerTool === 'ast_edit' ||
+          lowerTool.includes('bash') ||
+          lowerTool.includes('command'))
       ) {
         void this.gitProbe.refresh();
         void this.jjProbe.refresh();
@@ -837,12 +887,12 @@ export class HudSessionAdapter {
 
     safeOn('before_subagent_spawn', (ev, ctx) => {
       if (ctx?.agent?.kind === 'sub') return;
-      const id =
+      const explicitId =
         typeof ev.id === 'string' && ev.id.trim()
           ? ev.id.trim()
           : typeof ev.toolCallId === 'string' && ev.toolCallId.trim()
             ? ev.toolCallId.trim()
-            : `subagent-anon-${++this.anonSeq}`;
+            : '';
       const role =
         typeof ev.role === 'string'
           ? ev.role
@@ -852,16 +902,25 @@ export class HudSessionAdapter {
       const name = typeof ev.name === 'string' ? ev.name : role ?? 'subagent';
       const model = typeof ev.model === 'string' ? ev.model : undefined;
       const thinkingLevel =
-        typeof ev.thinkingLevel === 'string' ? ev.thinkingLevel : undefined;
+        typeof ev.thinkingLevel === 'string'
+          ? ev.thinkingLevel
+          : typeof ev.effort === 'string'
+            ? ev.effort
+            : undefined;
       const taskSummary =
         typeof ev.task === 'string'
           ? ev.task
           : typeof ev.prompt === 'string'
             ? ev.prompt
-            : undefined;
+            : typeof ev.description === 'string'
+              ? ev.description
+              : undefined;
+
+      const id = explicitId || `subagent-anon-${++this.anonSeq}`;
 
       this.metrics.onSubagentStart({
         id,
+        pendingBind: !explicitId,
         name,
         ...(role ? { role } : {}),
         ...(model ? { model } : {}),

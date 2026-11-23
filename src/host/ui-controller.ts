@@ -1,3 +1,5 @@
+import { hasExpiredWindowSinceLastFetch } from '../quota/engine.ts';
+import type { ProviderQuotaSnapshot, QuotaWindow } from '../quota/types.ts';
 import type { HudRenderFrame } from '../render/frame.ts';
 import { renderHud, renderOmpStatusSummary } from '../render/index.ts';
 import type { HudSessionAdapter } from './adapter.ts';
@@ -13,6 +15,72 @@ import type {
 export const HUD_WIDGET_KEY = 'pi-hub-hud';
 export const HUD_STATUS_KEY = 'pi-hub';
 
+export function collectQuotaResetTimestamps(
+  snapshots: ReadonlyArray<ProviderQuotaSnapshot | null | undefined>
+): number[] {
+  const resets: number[] = [];
+  const pushWindow = (win: QuotaWindow | null | undefined): void => {
+    if (
+      win &&
+      win.resetsAtMs !== null &&
+      typeof win.resetsAtMs === 'number' &&
+      Number.isFinite(win.resetsAtMs) &&
+      win.resetsAtMs > 0
+    ) {
+      resets.push(win.resetsAtMs);
+    }
+  };
+
+  for (const snap of snapshots) {
+    if (!snap) continue;
+    pushWindow(snap.fiveHour);
+    pushWindow(snap.weekly);
+    pushWindow(snap.monthly);
+    if (Array.isArray(snap.models)) {
+      for (const m of snap.models) {
+        pushWindow(m.fiveHour);
+        pushWindow(m.weekly);
+        pushWindow(m.primaryWindow);
+        pushWindow(m.secondaryWindow);
+      }
+    }
+  }
+  return resets;
+}
+
+export function hasQuotaWindowJustExpired(
+  snapshots: ReadonlyArray<ProviderQuotaSnapshot | null | undefined>,
+  prevTickMs: number,
+  nowMs: number
+): boolean {
+  if (prevTickMs <= 0 || nowMs < prevTickMs) return false;
+  for (const resetsAtMs of collectQuotaResetTimestamps(snapshots)) {
+    if (resetsAtMs > prevTickMs && resetsAtMs <= nowMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function computeIdleMinuteSignature(params: {
+  snapshots: ReadonlyArray<ProviderQuotaSnapshot | null | undefined>;
+  nowMs: number;
+  showDuration?: boolean;
+  sessionStartedAtMs?: number;
+}): string {
+  const { snapshots, nowMs, showDuration, sessionStartedAtMs } = params;
+  const resetMinuteParts = collectQuotaResetTimestamps(snapshots).map((resetsAtMs) =>
+    String(Math.ceil(Math.max(0, resetsAtMs - nowMs) / 60_000))
+  );
+  const durationPart =
+    showDuration &&
+    typeof sessionStartedAtMs === 'number' &&
+    Number.isFinite(sessionStartedAtMs)
+      ? `|dur:${Math.floor(Math.max(0, nowMs - sessionStartedAtMs) / 60_000)}`
+      : '';
+  return `${resetMinuteParts.join(',')}${durationPart}`;
+}
+
 export class HudUIController {
   private readonly adapter: HudSessionAdapter;
   private latestCtx: HudExtensionContext | undefined;
@@ -22,6 +90,8 @@ export class HudUIController {
   private quotaTimer: ReturnType<typeof setInterval> | null = null;
   private currentQuotaIntervalMs = 30_000;
   private wasCacheWarm = false;
+  private lastIdleMinuteSignature = '';
+  private lastTickAtMs = 0;
   private disposed = false;
   private readonly lifecycleUnsubscribers: Array<() => void> = [];
   private lastWidgetWidth: number | null = null;
@@ -233,7 +303,7 @@ export class HudUIController {
   /**
    * 触发 UI 重绘，并在 omp 下同步更新单行 statusline 摘要
    */
-  public requestRender(ctx?: HudExtensionContext): void {
+  public requestRender(ctx?: HudExtensionContext, nowMs = Date.now()): void {
     if (this.disposed) return;
 
     if (ctx && ctx.agent?.kind !== 'sub') {
@@ -251,11 +321,117 @@ export class HudUIController {
     }
 
     this.pendingOmpFrame = null;
-    this.updateOmpStatusLine(targetCtx);
+    this.syncIdleSignature(nowMs);
+    this.updateOmpStatusLine(targetCtx, nowMs);
     this.activeTui?.requestRender?.();
   }
 
-  private updateOmpStatusLine(ctx?: HudExtensionContext): void {
+  private collectVisibleQuotaSnapshots(
+    activeProvider?: string,
+    activeModelId?: string
+  ): ProviderQuotaSnapshot[] {
+    if (typeof this.adapter.quotaEngine.peekCachedSnapshots === 'function') {
+      return this.adapter.quotaEngine.peekCachedSnapshots(activeProvider, activeModelId);
+    }
+    const results: ProviderQuotaSnapshot[] = [];
+    if (activeProvider && activeProvider !== 'unknown') {
+      results.push(this.adapter.quotaEngine.getSnapshot(activeProvider, activeModelId));
+    }
+    const quotaStyle = this.adapter.config.display?.quotaStyle;
+    if (quotaStyle === 'table' || quotaStyle === 'compact') {
+      for (const s of this.adapter.quotaEngine.getAllConfiguredSnapshots()) {
+        results.push(s);
+      }
+    }
+    return results;
+  }
+
+  private syncIdleSignature(nowMs = Date.now()): void {
+    try {
+      const snap = this.adapter.metrics.getSnapshot(nowMs);
+      const visibleSnapshots = this.collectVisibleQuotaSnapshots(
+        snap.model.provider,
+        snap.model.modelId
+      );
+      this.lastIdleMinuteSignature = computeIdleMinuteSignature({
+        snapshots: visibleSnapshots,
+        nowMs,
+        showDuration: Boolean(this.adapter.config.display?.showDuration),
+        sessionStartedAtMs: snap.sessionStartedAtMs,
+      });
+      if (this.lastTickAtMs <= 0) {
+        this.lastTickAtMs = nowMs;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  public tick(nowMs = Date.now()): void {
+    if (this.disposed || this.adapter.hidden) return;
+    const prevTickMs = this.lastTickAtMs > 0 ? this.lastTickAtMs : nowMs;
+    this.lastTickAtMs = nowMs;
+
+    const snap = this.adapter.metrics.getSnapshot(nowMs);
+    const hasActiveWork =
+      snap.speed.isStreaming ||
+      snap.activeTools.length > 0 ||
+      snap.activeAgents.length > 0 ||
+      snap.cacheWarmth.isWarm;
+    const cacheJustExpired = this.wasCacheWarm && !snap.cacheWarmth.isWarm;
+    this.wasCacheWarm = snap.cacheWarmth.isWarm;
+
+    const visibleSnapshots = this.collectVisibleQuotaSnapshots(
+      snap.model.provider,
+      snap.model.modelId
+    );
+    const windowJustExpired = hasQuotaWindowJustExpired(
+      visibleSnapshots,
+      prevTickMs,
+      nowMs
+    );
+    const hasUnrefreshedExpired = visibleSnapshots.some((s) =>
+      hasExpiredWindowSinceLastFetch(s, nowMs)
+    );
+
+    if (windowJustExpired || hasUnrefreshedExpired) {
+      if (typeof this.adapter.refreshQuotaNow === 'function') {
+        this.adapter.refreshQuotaNow(nowMs);
+      } else {
+        if (snap.model.provider && snap.model.provider !== 'unknown') {
+          this.adapter.quotaEngine.getSnapshot(
+            snap.model.provider,
+            snap.model.modelId,
+            nowMs
+          );
+        }
+        const quotaStyle = this.adapter.config.display?.quotaStyle;
+        if (quotaStyle === 'table' || quotaStyle === 'compact') {
+          this.adapter.quotaEngine.getAllConfiguredSnapshots();
+        }
+      }
+    }
+
+    const nextSig = computeIdleMinuteSignature({
+      snapshots: visibleSnapshots,
+      nowMs,
+      showDuration: Boolean(this.adapter.config.display?.showDuration),
+      sessionStartedAtMs: snap.sessionStartedAtMs,
+    });
+
+    if (hasActiveWork || cacheJustExpired) {
+      this.requestRender(undefined, nowMs);
+      this.lastIdleMinuteSignature = nextSig;
+      return;
+    }
+
+    if (windowJustExpired || nextSig !== this.lastIdleMinuteSignature) {
+      this.requestRender(undefined, nowMs);
+      this.lastIdleMinuteSignature = nextSig;
+    }
+  }
+
+  private updateOmpStatusLine(ctx?: HudExtensionContext, nowMs = Date.now()): void {
     if (this.disposed) return;
     const targetCtx = ctx ?? this.latestCtx;
     if (!targetCtx?.ui?.setStatus) return;
@@ -265,7 +441,6 @@ export class HudUIController {
     }
 
     try {
-      const nowMs = Date.now();
       const widthForFrame = this.lastWidgetWidth;
       const frame = this.adapter.buildRenderFrame(widthForFrame, undefined, nowMs);
       this.pendingOmpFrame = {
@@ -308,19 +483,7 @@ export class HudUIController {
 
     if (!this.tickTimer) {
       this.tickTimer = setInterval(() => {
-        if (this.disposed || this.adapter.hidden) return;
-        const snap = this.adapter.metrics.getSnapshot();
-        const hasActiveWork =
-          snap.speed.isStreaming ||
-          snap.activeTools.length > 0 ||
-          snap.activeAgents.length > 0 ||
-          snap.cacheWarmth.isWarm;
-        const cacheJustExpired = this.wasCacheWarm && !snap.cacheWarmth.isWarm;
-        this.wasCacheWarm = snap.cacheWarmth.isWarm;
-
-        if (hasActiveWork || cacheJustExpired) {
-          this.requestRender();
-        }
+        this.tick();
       }, 1_000);
       this.tickTimer.unref?.();
     }

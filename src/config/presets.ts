@@ -51,7 +51,7 @@ export const CONFIG_PRESETS: Record<Exclude<PresetName, 'custom'>, DeepPartial<H
     preset: 'essential',
     lineLayout: 'compact',
     showSeparators: false,
-    elementOrder: ['project', 'context', 'usage', 'cacheHitRate', 'cost', 'todos'],
+    elementOrder: ['project', 'context', 'usage', 'cacheHitRate', 'cost', 'agents', 'todos'],
     gitStatus: {
       enabled: true,
       showDirty: true,

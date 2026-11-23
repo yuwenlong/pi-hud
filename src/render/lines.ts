@@ -22,7 +22,6 @@ import {
   red,
   RESET,
   resolveAnsi,
-  warning,
   yellow,
 } from './colors.ts';
 import type { HudRenderFrame } from './frame.ts';
@@ -262,19 +261,18 @@ export function renderToolsLine(f: HudRenderFrame): string | null {
   return items.join(f.sep);
 }
 
-/** 每个子代理单独一行；超过 4 个时追加单独一行 `+N`。 */
+/** 仅渲染运行中的子代理，每个子代理单独占一行，不限制数量。 */
 export function renderAgentLines(f: HudRenderFrame): string[] {
   if (!f.config.display.showAgents || f.metrics.agents.length === 0) {
     return [];
   }
-  const maxVisible = 4;
-  const items = f.metrics.agents.slice(0, maxVisible).map((ag) => {
-    const icon =
-      ag.status === 'running'
-        ? yellow('◐')
-        : ag.status === 'error'
-          ? red('✗')
-          : green('✓');
+  const running = f.metrics.agents.filter((ag) => ag.status === 'running');
+  if (running.length === 0) {
+    return [];
+  }
+
+  return running.map((ag) => {
+    const icon = yellow('◐');
     const name = magenta(sanitizeDisplayText(ag.name));
     const modelTag = ag.model
       ? ` ${cyan(`[${sanitizeDisplayText(ag.model)}${ag.effort ? `:${sanitizeDisplayText(ag.effort)}` : ''}]`)}`
@@ -285,12 +283,6 @@ export function renderAgentLines(f: HudRenderFrame): string[] {
     const elapsed = ag.elapsedMs > 0 ? ` ${dim(formatDuration(ag.elapsedMs))}` : '';
     return `${icon} ${name}${modelTag}${desc}${elapsed}`;
   });
-
-  if (f.metrics.agents.length > maxVisible) {
-    items.push(dim(`+${f.metrics.agents.length - maxVisible}`));
-  }
-
-  return items;
 }
 
 export function renderTodosLine(f: HudRenderFrame): string | null {

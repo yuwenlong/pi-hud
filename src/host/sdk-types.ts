@@ -80,12 +80,15 @@ export type HudContextUsage = {
   percent: number | null;
 };
 
+export type HudSessionEntry = Record<string, unknown> | unknown;
+
 export type HudSessionManager = {
   getCwd?(): string;
   getSessionDir?(): string;
   getSessionId?(): string;
   getSessionFile?(): string | undefined;
   getSessionName?(): string | undefined;
+  getBranch?(): readonly HudSessionEntry[];
   getEntries?(): unknown[];
 };
 

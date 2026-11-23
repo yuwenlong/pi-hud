@@ -75,7 +75,47 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * 检查快照中是否存在自上次拉取 (fetchedAtMs) 后已跨过到期时间 (resetsAtMs <= nowMs) 的配额窗口
+ */
+export function hasExpiredWindowSinceLastFetch(
+  snap: ProviderQuotaSnapshot | undefined | null,
+  nowMs = Date.now()
+): boolean {
+  if (!snap || snap.status !== 'ok') return false;
+  const fetchedAtMs = snap.fetchedAtMs;
+  const isWinExpired = (win: QuotaWindow | null | undefined): boolean =>
+    Boolean(
+      win &&
+        win.resetsAtMs !== null &&
+        Number.isFinite(win.resetsAtMs) &&
+        win.resetsAtMs <= nowMs &&
+        fetchedAtMs < win.resetsAtMs
+    );
+
+  if (
+    isWinExpired(snap.fiveHour) ||
+    isWinExpired(snap.weekly) ||
+    isWinExpired(snap.monthly)
+  ) {
+    return true;
+  }
+
+  for (const m of snap.models) {
+    if (
+      isWinExpired(m.fiveHour) ||
+      isWinExpired(m.weekly) ||
+      isWinExpired(m.primaryWindow) ||
+      isWinExpired(m.secondaryWindow)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 跨进程防额度倒退合并逻辑：
+ * - 若旧窗口已在新快照拉取时过期，直接采用新拉取的 incoming，绝不用已过期的旧周期 0% 压制新周期配额
  * - 同重置周期（resetsAtMs 相差 60s 以内或均为空且时间接近）取更低的 remainingPercent
  * - 新重置周期（resetsAtMs 显著延后）取最新 fetchedAtMs 的窗口
  */
@@ -90,6 +130,14 @@ export function mergeQuotaWindowMonotonic(
 
   const eReset = existing.resetsAtMs;
   const iReset = incoming.resetsAtMs;
+
+  if (
+    eReset !== null &&
+    eReset <= incomingFetchedAtMs &&
+    incomingFetchedAtMs > existingFetchedAtMs
+  ) {
+    return incoming;
+  }
 
   if (eReset !== null && iReset !== null) {
     // incoming 进入了新的重置周期
@@ -416,9 +464,12 @@ export class QuotaEngine {
    * SWR 非阻塞读取：永远同步立即返回当前缓存快照（若无缓存则返回 loading 或 api-key-only），
    * 并在后台按 TTL / 防抖 / 指数退避触发异步刷新。
    */
-  public getSnapshot(provider: string, activeModelId?: string): ProviderQuotaSnapshot {
+  public getSnapshot(
+    provider: string,
+    activeModelId?: string,
+    nowMs = Date.now()
+  ): ProviderQuotaSnapshot {
     const normalized = this.normalizeProviderKey(provider);
-    const nowMs = Date.now();
 
     if (this.isProviderDisabled(normalized)) {
       const adapter = resolveQuotaAdapter(normalized, this.providerOverrides);
@@ -443,7 +494,7 @@ export class QuotaEngine {
     const cached = this.memoryCache.get(normalized);
 
     if (this.shouldTriggerBackgroundRefresh(normalized, cached, nowMs)) {
-      void this.triggerBackgroundRefresh(normalized, activeModelId);
+      void this.triggerBackgroundRefresh(normalized, activeModelId, false, nowMs);
     }
 
     if (cached) {
@@ -485,6 +536,39 @@ export class QuotaEngine {
       source: 'fallback',
     };
     return loadingSnapshot;
+  }
+
+  /**
+   * 纯内存无副作用查看当前已缓存的配额快照（供 UI 1s 空闲倒计时签名与到期检测使用）
+   */
+  public peekCachedSnapshots(
+    activeProvider?: string,
+    activeModelId?: string
+  ): ProviderQuotaSnapshot[] {
+    const results: ProviderQuotaSnapshot[] = [];
+    const seen = new Set<string>();
+
+    if (activeProvider && activeProvider.trim() && activeProvider !== 'unknown') {
+      const activeKey = this.normalizeProviderKey(activeProvider);
+      if (!this.isProviderDisabled(activeKey)) {
+        const activeSnap = this.memoryCache.get(activeKey);
+        if (activeSnap && activeSnap.status !== 'unconfigured') {
+          results.push(this.applyActiveModelScope(activeSnap, activeModelId));
+          seen.add(activeKey);
+        }
+      }
+    }
+
+    for (const [rawKey, snap] of this.memoryCache.entries()) {
+      const key = this.normalizeProviderKey(rawKey);
+      if (seen.has(key) || this.isProviderDisabled(key)) continue;
+      if (snap.status !== 'unconfigured') {
+        results.push(snap);
+        seen.add(key);
+      }
+    }
+
+    return results;
   }
 
   /**
@@ -633,6 +717,15 @@ export class QuotaEngine {
 
     const state = this.getOrCreateRefreshState(key);
     if (state.inFlight) return false;
+    if (state.consecutiveFailures > 0 && nowMs < state.nextAllowedAtMs) {
+      return false;
+    }
+
+    if (cached && hasExpiredWindowSinceLastFetch(cached, nowMs)) {
+      const minExpiryDebounceMs = Math.min(this.debounceMs, 2_000);
+      return nowMs - state.lastAttemptAtMs >= minExpiryDebounceMs;
+    }
+
     if (nowMs - state.lastAttemptAtMs < this.debounceMs) return false;
     if (nowMs < state.nextAllowedAtMs) return false;
 
@@ -646,7 +739,8 @@ export class QuotaEngine {
   private async triggerBackgroundRefresh(
     provider: string,
     activeModelId?: string,
-    _bypassDebounce = false
+    _bypassDebounce = false,
+    triggerNowMs = Date.now()
   ): Promise<ProviderQuotaSnapshot> {
     const key = this.normalizeProviderKey(provider);
     const state = this.getOrCreateRefreshState(key);
@@ -654,15 +748,15 @@ export class QuotaEngine {
       return state.inFlight;
     }
 
-    const nowMs = Date.now();
-    state.lastAttemptAtMs = nowMs;
+    state.lastAttemptAtMs = triggerNowMs;
 
     const task = (async (): Promise<ProviderQuotaSnapshot> => {
       try {
         const credential = await this.extractCredential(key, activeModelId);
+        const fetchNowMs = triggerNowMs;
         const fetchOpts: QuotaFetchOptions = {
           timeoutMs: this.timeoutMs,
-          nowMs: Date.now(),
+          nowMs: fetchNowMs,
           providerOverrides: this.providerOverrides,
           env: this.env,
         };
@@ -671,15 +765,16 @@ export class QuotaEngine {
         }
 
         const fresh = await fetchProviderQuota(credential, fetchOpts);
+        const finishNowMs = Math.max(fetchNowMs, fresh.fetchedAtMs);
 
         if (fresh.status === 'error') {
           state.consecutiveFailures += 1;
           const backoffIdx = Math.min(state.consecutiveFailures - 1, 2);
           const backoffMs = 30_000 * Math.pow(2, Math.max(0, backoffIdx)); // 30s -> 60s -> 120s
-          state.nextAllowedAtMs = Date.now() + backoffMs;
+          state.nextAllowedAtMs = finishNowMs + backoffMs;
         } else {
           state.consecutiveFailures = 0;
-          state.nextAllowedAtMs = Date.now() + this.ttlMs;
+          state.nextAllowedAtMs = finishNowMs + this.ttlMs;
         }
 
         const prevInMemory = this.memoryCache.get(key);
@@ -701,7 +796,14 @@ export class QuotaEngine {
           this.saveDiskCache();
         }
 
-        if (this.onUpdate && !areQuotaSnapshotsMeaningfullyEqual(prevInMemory, merged)) {
+        const prevHadExpiredWindow = hasExpiredWindowSinceLastFetch(prevInMemory, finishNowMs);
+        const nextHasExpiredWindow = hasExpiredWindowSinceLastFetch(merged, finishNowMs);
+        const snapshotChanged = !areQuotaSnapshotsMeaningfullyEqual(prevInMemory, merged);
+
+        if (
+          this.onUpdate &&
+          (snapshotChanged || prevHadExpiredWindow !== nextHasExpiredWindow)
+        ) {
           this.onUpdate(merged);
         }
         return merged;

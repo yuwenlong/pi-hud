@@ -1,7 +1,25 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { createDefaultConfig } from '../src/config/defaults.ts';
+import { applyPreset, CONFIG_PRESETS } from '../src/config/presets.ts';
+import { HudSessionAdapter } from '../src/host/adapter.ts';
+import type { HudExtensionAPI, HudExtensionContext } from '../src/host/sdk-types.ts';
+import {
+  computeIdleMinuteSignature,
+  hasQuotaWindowJustExpired,
+  HudUIController,
+} from '../src/host/ui-controller.ts';
 import { setLanguage, t } from '../src/i18n/index.ts';
+import { extractMarkdownTodos, MetricsCollector } from '../src/metrics/collector.ts';
+import {
+  hasExpiredWindowSinceLastFetch,
+  mergeQuotaWindowMonotonic,
+  QuotaEngine,
+} from '../src/quota/engine.ts';
+import type { ProviderQuotaSnapshot } from '../src/quota/types.ts';
 import {
   createRenderFrame,
   getQuotaColor,
@@ -15,6 +33,8 @@ import {
   renderOmpStatusSummary,
   renderProjectPart,
   renderQuotaExtraLines,
+  renderTodosLine,
+  renderToolsLine,
   selectActiveModelWindows,
   stripAnsi,
   visibleWidth,
@@ -1034,7 +1054,7 @@ describe('src/render/**', () => {
 
   describe('agents render one sub-agent per line', () => {
     const statuses = ['running', 'completed', 'error', 'running', 'completed', 'running'] as const;
-    const makeAgents = (count: number): HudRenderFrame['metrics']['agents'] =>
+    const makeMixedAgents = (count: number): HudRenderFrame['metrics']['agents'] =>
       Array.from({ length: count }, (_, i) => ({
         id: `a${i + 1}`,
         name: `subagent-${i + 1}`,
@@ -1045,55 +1065,1079 @@ describe('src/render/**', () => {
         elapsedMs: 12_000,
       }));
 
+    const makeRunningAgents = (count: number): HudRenderFrame['metrics']['agents'] =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `r${i + 1}`,
+        name: `subagent-${i + 1}`,
+        model: 'Gemini 4 Argon',
+        effort: 'high',
+        description: 'task',
+        status: 'running',
+        elapsedMs: 12_000,
+      }));
+
     for (const layout of ['expanded', 'compact'] as const) {
-      it(`renderHud (${layout}) puts every sub-agent on its own line`, () => {
+      it(`renderHud (${layout}) shows only running sub-agents one per line and hides completed/error`, () => {
         const f = makeBaseFrame();
         f.config.lineLayout = layout;
         f.config.showSeparators = true;
         f.sep = ` ${f.unicode ? '│' : '|'} `;
-        f.metrics.agents = makeAgents(3);
+        f.metrics.agents = makeMixedAgents(6);
 
         const lines = renderHud(f).map(stripAnsi);
-        for (let i = 1; i <= 3; i += 1) {
-          const name = `subagent-${i}`;
+        const runningNames = ['subagent-1', 'subagent-4', 'subagent-6'];
+        const finishedNames = ['subagent-2', 'subagent-3', 'subagent-5'];
+
+        for (const name of runningNames) {
+          const matched = lines.filter((line) => line.includes(name));
           assert.equal(
-            lines.filter((line) => line.includes(name)).length,
+            matched.length,
             1,
             `${name} must appear on exactly one line in ${layout} layout`
           );
+          assert.ok(matched[0]!.startsWith(`◐ ${name}`), matched[0]);
         }
+
+        for (const name of finishedNames) {
+          assert.equal(
+            lines.filter((line) => line.includes(name)).length,
+            0,
+            `Finished sub-agent ${name} must not appear in ${layout} layout`
+          );
+        }
+
         for (const line of lines) {
-          const namesOnLine = (line.match(/subagent-\d/g) ?? []).length;
+          const namesOnLine = (line.match(/subagent-\d+/g) ?? []).length;
           assert.ok(namesOnLine <= 1, `Multiple sub-agents joined on one line: ${line}`);
           assert.equal(/[│|] [◐✓✗]/.test(line) && line.includes('subagent-'), false, line);
         }
-        assert.equal(lines.filter((line) => /^\+\d+$/.test(line)).length, 0);
+        assert.equal(lines.filter((line) => /^\+\d+$/.test(line.trim())).length, 0);
       });
 
-      it(`renderHud (${layout}) shows a standalone +N line when more than 4 sub-agents`, () => {
+      it(`renderHud (${layout}) renders all 6 running sub-agents one per line without truncation or +N`, () => {
         const f = makeBaseFrame();
         f.config.lineLayout = layout;
-        f.metrics.agents = makeAgents(6);
+        f.config.showSeparators = true;
+        f.sep = ` ${f.unicode ? '│' : '|'} `;
+        f.metrics.agents = makeRunningAgents(6);
+
+        const rawAgentLines = renderAgentLines(f);
+        assert.equal(rawAgentLines.length, 6);
+        for (const rawLine of rawAgentLines) {
+          assert.ok(rawLine.startsWith('\x1b[33m◐\x1b[0m'));
+        }
 
         const lines = renderHud(f).map(stripAnsi);
-        for (let i = 1; i <= 4; i += 1) {
-          assert.equal(lines.filter((line) => line.includes(`subagent-${i}`)).length, 1);
+        for (let i = 1; i <= 6; i += 1) {
+          const name = `subagent-${i}`;
+          const matched = lines.filter((line) => line.includes(name));
+          assert.equal(
+            matched.length,
+            1,
+            `${name} must appear on exactly one line in ${layout} layout`
+          );
+          assert.ok(matched[0]!.startsWith(`◐ ${name}`), matched[0]);
         }
-        assert.equal(lines.filter((line) => line.includes('subagent-5')).length, 0);
-        assert.equal(lines.filter((line) => line.includes('subagent-6')).length, 0);
-        assert.equal(lines.filter((line) => line.trim() === '+2').length, 1);
+        for (const line of lines) {
+          const namesOnLine = (line.match(/subagent-\d+/g) ?? []).length;
+          assert.ok(namesOnLine <= 1, `Multiple sub-agents joined on one line: ${line}`);
+          assert.equal(/[│|] [◐✓✗]/.test(line) && line.includes('subagent-'), false, line);
+        }
+        assert.equal(lines.filter((line) => /^\+\d+$/.test(line.trim())).length, 0);
       });
     }
 
-    it('renderAgentLines returns [] when showAgents is off or there are no agents', () => {
+    it('renderAgentLines returns [] for completed/error-only lists, showAgents = false, or empty agents', () => {
       const f = makeBaseFrame();
-      f.metrics.agents = makeAgents(2);
-      assert.equal(renderAgentLines(f).length, 2);
+      f.metrics.agents = makeMixedAgents(6);
+      const mixedLines = renderAgentLines(f).map(stripAnsi);
+      assert.equal(mixedLines.length, 3);
+      assert.ok(mixedLines[0]!.startsWith('◐ subagent-1'));
+      assert.ok(mixedLines[1]!.startsWith('◐ subagent-4'));
+      assert.ok(mixedLines[2]!.startsWith('◐ subagent-6'));
+
+      f.metrics.agents = [
+        {
+          id: 'c1',
+          name: 'subagent-done',
+          model: 'Gemini 4 Argon',
+          effort: 'high',
+          description: 'finished',
+          status: 'completed',
+          elapsedMs: 8_000,
+        },
+        {
+          id: 'e1',
+          name: 'subagent-fail',
+          model: 'Gemini 4 Argon',
+          effort: 'high',
+          description: 'failed',
+          status: 'error',
+          elapsedMs: 4_000,
+        },
+      ];
+      assert.deepEqual(renderAgentLines(f), []);
+      for (const layout of ['expanded', 'compact'] as const) {
+        f.config.lineLayout = layout;
+        const hudLines = renderHud(f).map(stripAnsi);
+        assert.equal(hudLines.some((line) => line.includes('subagent-done')), false);
+        assert.equal(hudLines.some((line) => line.includes('subagent-fail')), false);
+      }
+
+      f.metrics.agents = makeRunningAgents(2);
       f.config.display.showAgents = false;
       assert.deepEqual(renderAgentLines(f), []);
+
       f.config.display.showAgents = true;
       f.metrics.agents = [];
       assert.deepEqual(renderAgentLines(f), []);
+    });
+
+    it('essential preset includes agents in elementOrder and renders running sub-agents', () => {
+      assert.ok(CONFIG_PRESETS.essential.elementOrder?.includes('agents'));
+      const essentialCfg = applyPreset(createDefaultConfig(), 'essential');
+      assert.ok(essentialCfg.elementOrder.includes('agents'));
+      assert.equal(essentialCfg.display.showAgents, true);
+
+      const f = makeBaseFrame({ config: essentialCfg });
+      const lines = renderHud(f).map(stripAnsi);
+      assert.ok(
+        lines.some((line) => line.startsWith('◐ coder')),
+        `Expected essential preset to render running sub-agent line, got:\n${lines.join('\n')}`
+      );
+    });
+  });
+
+  it('renderTodosLine and renderToolsLine render active/completed/error states and truncation counts directly', () => {
+    setLanguage('en');
+    const f = makeBaseFrame();
+
+    // 1. renderTodosLine in-progress vs all complete vs empty/disabled
+    const activeTodoLine = stripAnsi(renderTodosLine(f) ?? '');
+    assert.equal(activeTodoLine, '▸ [2/5] Implement render engine');
+
+    f.metrics.todos = {
+      completed: 5,
+      total: 5,
+      currentTask: undefined,
+    };
+    const completedTodoLine = stripAnsi(renderTodosLine(f) ?? '');
+    assert.equal(completedTodoLine, '✓ All todos complete (5/5)');
+
+    f.metrics.todos = { completed: 0, total: 0, currentTask: undefined };
+    assert.equal(renderTodosLine(f), null);
+
+    f.metrics.todos = { completed: 1, total: 2, currentTask: 'Task' };
+    f.config.display.showTodos = false;
+    assert.equal(renderTodosLine(f), null);
+    f.config.display.showTodos = true;
+
+    // 2. renderToolsLine icons, targets, counts, and +N overflow
+    f.config.display.toolsMaxVisible = 2;
+    f.metrics.tools = [
+      { id: 't1', name: 'bash', target: 'npm test', status: 'running', count: 1 },
+      { id: 't2', name: 'read', target: 'collector.ts', status: 'completed', count: 3 },
+      { id: 't3', name: 'edit', target: 'adapter.ts', status: 'error', count: 2 },
+    ];
+    const toolsLine = stripAnsi(renderToolsLine(f) ?? '');
+    assert.match(toolsLine, /◐ bash \(npm test\)/);
+    assert.match(toolsLine, /✓ read \(collector\.ts\) ×3/);
+    assert.match(toolsLine, /\+1$/);
+
+    f.config.display.toolsMaxVisible = 4;
+    const allToolsLine = stripAnsi(renderToolsLine(f) ?? '');
+    assert.match(allToolsLine, /✗ edit \(adapter\.ts\) ×2/);
+
+    f.config.display.showTools = false;
+    assert.equal(renderToolsLine(f), null);
+  });
+
+  describe('idle countdown minute signature & quota window expiry immediate refresh', () => {
+    it('computeIdleMinuteSignature and hasQuotaWindowJustExpired detect minute boundary & expiry accurately', () => {
+      const t0 = 1_760_000_000_000;
+      const snap: ProviderQuotaSnapshot = {
+        provider: 'anthropic',
+        adapterId: 'anthropic',
+        displayName: 'Claude',
+        kind: 'windows',
+        status: 'ok',
+        fiveHour: {
+          id: '5h',
+          label: '5h',
+          remainingPercent: 0,
+          usedPercent: 100,
+          resetsAtMs: t0 + 120_000, // 2 minutes from t0
+        },
+        weekly: null,
+        monthly: null,
+        balance: null,
+        models: [],
+        fetchedAtMs: t0,
+        source: 'direct-api',
+      };
+
+      const sigAt0 = computeIdleMinuteSignature({
+        snapshots: [snap],
+        nowMs: t0,
+        showDuration: true,
+        sessionStartedAtMs: t0,
+      });
+      // Within the first 59 seconds, countdown is still ceil(>60s / 60s) = 2m, duration floor(<60s / 60s) = 0m
+      const sigAt30s = computeIdleMinuteSignature({
+        snapshots: [snap],
+        nowMs: t0 + 30_000,
+        showDuration: true,
+        sessionStartedAtMs: t0,
+      });
+      assert.equal(sigAt0, '2|dur:0');
+      assert.equal(sigAt30s, sigAt0);
+
+      // At t0 + 61s, countdown drops to 1m and duration advances to 1m
+      const sigAt61s = computeIdleMinuteSignature({
+        snapshots: [snap],
+        nowMs: t0 + 61_000,
+        showDuration: true,
+        sessionStartedAtMs: t0,
+      });
+      assert.equal(sigAt61s, '1|dur:1');
+      assert.notEqual(sigAt61s, sigAt0);
+
+      // Window expiry boundary check
+      assert.equal(hasQuotaWindowJustExpired([snap], t0 + 118_000, t0 + 119_000), false);
+      assert.equal(hasQuotaWindowJustExpired([snap], t0 + 119_000, t0 + 120_000), true);
+      assert.equal(hasQuotaWindowJustExpired([snap], t0 + 120_000, t0 + 121_000), false);
+    });
+
+    it('HudUIController.tick re-renders once per minute when idle and immediately refreshes quota when window expires', () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-ui-tick-'));
+      try {
+        const t0 = Date.now();
+        const adapter = new HudSessionAdapter({
+          cwd: tmpDir,
+          env: { HOME: tmpDir, PI_CODING_AGENT_DIR: tmpDir },
+        });
+        adapter.metrics.setModel({ provider: 'anthropic', modelId: 'claude-3-7-sonnet' });
+
+        // Seed memoryCache with a window expiring at t0 + 65_000
+        const cachedSnap: ProviderQuotaSnapshot = {
+          provider: 'anthropic',
+          adapterId: 'anthropic',
+          displayName: 'Claude',
+          kind: 'windows',
+          status: 'ok',
+          fiveHour: {
+            id: '5h',
+            label: '5h',
+            remainingPercent: 0,
+            usedPercent: 100,
+            resetsAtMs: t0 + 65_000,
+          },
+          weekly: null,
+          monthly: null,
+          balance: null,
+          models: [],
+          fetchedAtMs: t0,
+          source: 'direct-api',
+        };
+        (
+          adapter.quotaEngine as unknown as {
+            memoryCache: Map<string, ProviderQuotaSnapshot>;
+          }
+        ).memoryCache.set('anthropic', cachedSnap);
+
+        let refreshCalls = 0;
+        adapter.refreshQuotaNow = (): void => {
+          refreshCalls += 1;
+        };
+
+        let renderCalls = 0;
+        const controller = new HudUIController(adapter);
+        const origRequestRender = controller.requestRender.bind(controller);
+        controller.requestRender = (ctx?: HudExtensionContext, nowMs?: number): void => {
+          renderCalls += 1;
+          origRequestRender(ctx, nowMs);
+        };
+
+        // Initialize baseline signature at t0
+        controller.requestRender(undefined, t0);
+        const baselineRenders = renderCalls;
+
+        // Tick at t0 + 1s, t0 + 2s (still 2m left on countdown, 0m session duration) -> NO render
+        controller.tick(t0 + 1_000);
+        controller.tick(t0 + 2_000);
+        assert.equal(renderCalls, baselineRenders);
+        assert.equal(refreshCalls, 0);
+
+        // Tick at t0 + 5_000 -> countdown crosses from 2m (65s) to 1m (60s) -> triggers 1 render!
+        controller.tick(t0 + 5_000);
+        assert.equal(renderCalls, baselineRenders + 1);
+        assert.equal(refreshCalls, 0);
+
+        // Tick at t0 + 10_000 (still 1m left) -> NO extra render
+        controller.tick(t0 + 10_000);
+        assert.equal(renderCalls, baselineRenders + 1);
+
+        // Tick at t0 + 64_000 -> session duration crosses 1m (dur:0 -> dur:1) -> renders once without quota refresh
+        controller.tick(t0 + 64_000);
+        assert.equal(renderCalls, baselineRenders + 2);
+        assert.equal(refreshCalls, 0);
+
+        // Tick across expiry boundary (t0 + 65_000) -> immediately refreshes quota and renders!
+        controller.tick(t0 + 65_000);
+        assert.ok(refreshCalls >= 1, 'Expected refreshQuotaNow to be called when window expires');
+        assert.equal(renderCalls, baselineRenders + 3);
+
+        controller.dispose();
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('mergeQuotaWindowMonotonic and QuotaEngine bypass remaining TTL when an active window expires', async () => {
+      const t0 = Date.now();
+      const expiredWin = {
+        id: '5h',
+        label: '5h',
+        remainingPercent: 0,
+        usedPercent: 100,
+        resetsAtMs: t0 + 5_000,
+      };
+      const freshWinSameOrNullReset = {
+        id: '5h',
+        label: '5h',
+        remainingPercent: 100,
+        usedPercent: 0,
+        resetsAtMs: null,
+      };
+
+      // Old expired 0% window must NEVER suppress newly fetched 100% quota after expiry
+      const mergedWin = mergeQuotaWindowMonotonic(
+        expiredWin,
+        freshWinSameOrNullReset,
+        t0,
+        t0 + 6_000
+      );
+      assert.equal(mergedWin?.remainingPercent, 100);
+
+      // QuotaEngine background refresh bypasses 300s TTL as soon as window expires (after 2s min debounce)
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-quota-expiry-'));
+      try {
+        fs.writeFileSync(
+          path.join(tmpDir, 'auth.json'),
+          JSON.stringify({
+            anthropic: { type: 'oauth', access: 'sk-ant-oat-test-token' },
+          }),
+          'utf8'
+        );
+
+        let fetchCount = 0;
+        const updates: ProviderQuotaSnapshot[] = [];
+        const engine = new QuotaEngine({
+          agentDir: tmpDir,
+          cacheFilePath: path.join(tmpDir, 'quota-cache.json'),
+          ttlMs: 300_000, // 5 minutes TTL
+          debounceMs: 10_000,
+          onUpdate: (snap) => {
+            updates.push(snap);
+          },
+          fetchImpl: (async () => {
+            fetchCount += 1;
+            const isFirst = fetchCount === 1;
+            return new Response(
+              JSON.stringify({
+                five_hour: {
+                  utilization: isFirst ? 100 : 12,
+                  resets_at: new Date(
+                    isFirst ? t0 + 5_000 : t0 + 5 * 3600_000
+                  ).toISOString(),
+                },
+              }),
+              {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              }
+            );
+          }) as typeof globalThis.fetch,
+        });
+
+        // 1st call at t0 triggers initial fetch
+        engine.getSnapshot('anthropic', undefined, t0);
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(fetchCount, 1);
+
+        const snapBeforeExpiry = engine.getSnapshot('anthropic', undefined, t0 + 3_000);
+        assert.equal(snapBeforeExpiry.fiveHour?.remainingPercent, 0);
+        assert.equal(hasExpiredWindowSinceLastFetch(snapBeforeExpiry, t0 + 3_000), false);
+        assert.equal(hasExpiredWindowSinceLastFetch(snapBeforeExpiry, t0 + 5_001), true);
+
+        // Before expiry (t0 + 3_000), TTL (300s) blocks background refresh
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(fetchCount, 1);
+
+        // At t0 + 5_001, window has expired! Even though only 5s elapsed (< 300s TTL and < 10s debounce),
+        // it exceeds the 2s expiry debounce and immediately triggers background refresh!
+        engine.getSnapshot('anthropic', undefined, t0 + 5_001);
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(fetchCount, 2);
+
+        const refreshedSnap = engine.getSnapshot('anthropic', undefined, t0 + 6_000);
+        assert.equal(refreshedSnap.fiveHour?.remainingPercent, 88);
+        assert.ok(updates.length >= 2);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+
+      // When an expired window triggers a refresh that fails (HTTP 500), error exponential backoff (30s) must be respected
+      const backoffDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-quota-backoff-'));
+      try {
+        fs.writeFileSync(
+          path.join(backoffDir, 'auth.json'),
+          JSON.stringify({
+            anthropic: { type: 'oauth', access: 'sk-ant-oat-test-token' },
+          }),
+          'utf8'
+        );
+
+        let errFetchCount = 0;
+        const backoffEngine = new QuotaEngine({
+          agentDir: backoffDir,
+          cacheFilePath: path.join(backoffDir, 'quota-cache.json'),
+          ttlMs: 300_000,
+          debounceMs: 10_000,
+          fetchImpl: (async () => {
+            errFetchCount += 1;
+            if (errFetchCount === 1) {
+              return new Response(
+                JSON.stringify({
+                  five_hour: {
+                    utilization: 100,
+                    resets_at: new Date(t0 + 5_000).toISOString(),
+                  },
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } }
+              );
+            }
+            return new Response('Internal Server Error', { status: 500 });
+          }) as typeof globalThis.fetch,
+        });
+
+        backoffEngine.getSnapshot('anthropic', undefined, t0);
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(errFetchCount, 1);
+
+        // At t0 + 5_001, window expires -> triggers refresh #2 which returns HTTP 500 (sets 30s error backoff)
+        backoffEngine.getSnapshot('anthropic', undefined, t0 + 5_001);
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(errFetchCount, 2);
+
+        // At t0 + 8_000 (+3s) and t0 + 10_500 (+5.5s), still within 30s error backoff -> must NOT retry every 2s!
+        backoffEngine.getSnapshot('anthropic', undefined, t0 + 8_000);
+        backoffEngine.getSnapshot('anthropic', undefined, t0 + 10_500);
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(errFetchCount, 2);
+      } finally {
+        fs.rmSync(backoffDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('Todo state machine, tool end details, markdown todo.md, session reconstruction & subagent spawn', () => {
+    it('prioritizes in_progress over pending for currentTask, treats abandoned as terminal, and clears on empty list', () => {
+      const collector = new MetricsCollector();
+
+      // 1. First item is pending, second item is in_progress -> currentTask MUST be the in_progress task
+      collector.onToolStart({
+        toolCallId: 'c1',
+        toolName: 'TodoWrite',
+        args: {
+          todos: [
+            { id: '1', content: 'Backlog pending item', status: 'pending' },
+            { id: '2', content: 'Active running item', status: 'in_progress' },
+            { id: '3', content: 'Abandoned item', status: 'abandoned' },
+          ],
+        },
+      });
+      // Optimistically extracted on onToolStart
+      assert.equal(collector.getSnapshot().todos.total, 3);
+      assert.equal(collector.getSnapshot().todos.currentTask, 'Active running item');
+
+      collector.onToolEnd({ toolCallId: 'c1', isError: false });
+      const snap1 = collector.getSnapshot().todos;
+      assert.equal(snap1.total, 3);
+      assert.equal(snap1.completed, 1); // abandoned counts as completed/terminal
+      assert.equal(snap1.currentTask, 'Active running item');
+
+      // 2. Empty list must explicitly reset todos to 0/0 instead of retaining old (1/3)
+      collector.onToolStart({
+        toolCallId: 'c2',
+        toolName: 'TodoWrite',
+        args: { todos: [] },
+      });
+      collector.onToolEnd({ toolCallId: 'c2', isError: false });
+      assert.deepEqual(collector.getSnapshot().todos, {
+        completed: 0,
+        total: 0,
+        currentTask: null,
+      });
+    });
+
+    it('supports omp todo details.phases and op fallback (init/start/done/rm/drop/clear), plus plan-guard details.tasks and tombstone filtering', () => {
+      const collector = new MetricsCollector();
+
+      // 1. omp todo authoritative details.phases
+      collector.onToolStart({
+        toolCallId: 'omp-1',
+        toolName: 'todo',
+        args: { op: 'init' },
+      });
+      collector.onToolEnd({
+        toolCallId: 'omp-1',
+        toolName: 'todo',
+        details: {
+          phases: [
+            {
+              phase: 'Phase 1',
+              items: [
+                { id: '1', text: 'Task 1', status: 'completed' },
+                { id: '2', text: 'Task 2', status: 'abandoned' },
+              ],
+            },
+            {
+              phase: 'Phase 2',
+              items: [
+                { id: '3', text: 'Task 3 pending', status: 'pending' },
+                { id: '4', text: 'Task 4 active', status: 'in_progress' },
+              ],
+            },
+          ],
+        },
+      });
+      assert.deepEqual(collector.getSnapshot().todos, {
+        completed: 2,
+        total: 4,
+        currentTask: 'Task 4 active',
+      });
+
+      // 2. omp todo fallback via args.op without details
+      const collectorFallback = new MetricsCollector();
+      collectorFallback.onToolEnd({
+        toolCallId: 'op-1',
+        toolName: 'todo',
+        args: {
+          op: 'init',
+          list: [{ phase: 'Dev', items: ['Step A', 'Step B', 'Step C'] }],
+        },
+      });
+      assert.deepEqual(collectorFallback.getSnapshot().todos, {
+        completed: 0,
+        total: 3,
+        currentTask: 'Step A',
+      });
+
+      collectorFallback.onToolEnd({
+        toolCallId: 'op-2',
+        toolName: 'todo',
+        args: { op: 'start', index: 2 },
+      });
+      assert.equal(collectorFallback.getSnapshot().todos.currentTask, 'Step B');
+
+      collectorFallback.onToolEnd({
+        toolCallId: 'op-3',
+        toolName: 'todo',
+        args: { op: 'done', index: 2 },
+      });
+      assert.equal(collectorFallback.getSnapshot().todos.completed, 1);
+      assert.equal(collectorFallback.getSnapshot().todos.currentTask, 'Step A');
+
+      collectorFallback.onToolEnd({
+        toolCallId: 'op-4',
+        toolName: 'todo',
+        args: { op: 'rm', index: 3 },
+      });
+      assert.equal(collectorFallback.getSnapshot().todos.total, 2);
+
+      collectorFallback.onToolEnd({
+        toolCallId: 'op-5',
+        toolName: 'todo',
+        args: { op: 'drop' },
+      });
+      assert.deepEqual(collectorFallback.getSnapshot().todos, {
+        completed: 0,
+        total: 0,
+        currentTask: null,
+      });
+
+      // 3. pi @liziy/plan-guard details.tasks filtering status === 'deleted' tombstones
+      collector.onToolEnd({
+        toolCallId: 'pg-1',
+        toolName: 'plan',
+        details: {
+          tasks: [
+            { id: '1', title: 'Deleted task', status: 'deleted' },
+            { id: '2', title: 'Pending task', status: 'pending' },
+            { id: '3', title: 'Running task', status: 'in_progress' },
+          ],
+        },
+      });
+      assert.deepEqual(collector.getSnapshot().todos, {
+        completed: 0,
+        total: 2,
+        currentTask: 'Running task',
+      });
+
+      // All deleted tombstones -> resets to 0/0
+      collector.onToolEnd({
+        toolCallId: 'pg-2',
+        toolName: 'plan',
+        details: {
+          tasks: [{ id: '1', title: 'Deleted task', status: 'deleted' }],
+        },
+      });
+      assert.deepEqual(collector.getSnapshot().todos, {
+        completed: 0,
+        total: 0,
+        currentTask: null,
+      });
+    });
+
+    it('never pollutes todos when isError is true and updates active tool args on tool_execution_start after tool_call', () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-err-guard-'));
+      try {
+        const handlers = new Map<string, Array<(ev: any, ctx: any) => any>>();
+        const api: HudExtensionAPI = {
+          on(event, handler) {
+            const list = handlers.get(event) ?? [];
+            list.push(handler);
+            handlers.set(event, list);
+          },
+        };
+        const emit = (event: string, ev: Record<string, unknown>): void => {
+          for (const h of handlers.get(event) ?? []) {
+            h(ev, {});
+          }
+        };
+
+        const adapter = new HudSessionAdapter({
+          api,
+          cwd: tmpDir,
+          env: { HOME: tmpDir, PI_CODING_AGENT_DIR: tmpDir },
+        });
+        adapter.registerEvents(api, () => {});
+
+        // Seed valid initial todo state
+        emit('tool_execution_start', {
+          toolCallId: 'valid-1',
+          toolName: 'todo',
+          args: {
+            todos: [
+              { id: '1', content: 'Valid task 1', status: 'completed' },
+              { id: '2', content: 'Valid task 2', status: 'in_progress' },
+            ],
+          },
+        });
+        emit('tool_execution_end', {
+          toolCallId: 'valid-1',
+          toolName: 'todo',
+          isError: false,
+        });
+        assert.deepEqual(adapter.metrics.getSnapshot().todos, {
+          completed: 1,
+          total: 2,
+          currentTask: 'Valid task 2',
+        });
+
+        // Failed tool call (isError: true) must NOT overwrite or clear todos
+        emit('tool_call', {
+          toolCallId: 'fail-1',
+          toolName: 'todo',
+          args: {
+            todos: [{ id: '99', content: 'Corrupted by failed call', status: 'pending' }],
+          },
+        });
+        // Still unchanged during tool_call before completion
+        assert.equal(adapter.metrics.getSnapshot().todos.currentTask, 'Valid task 2');
+
+        emit('tool_execution_end', {
+          toolCallId: 'fail-1',
+          toolName: 'todo',
+          isError: true,
+        });
+        assert.deepEqual(adapter.metrics.getSnapshot().todos, {
+          completed: 1,
+          total: 2,
+          currentTask: 'Valid task 2',
+        });
+
+        // tool_call followed by tool_execution_start with rewritten input updates args without double-counting toolCounts
+        emit('tool_call', {
+          toolCallId: 'rewrite-1',
+          toolName: 'todo',
+          args: {
+            todos: [{ id: '1', content: 'Original unrewritten', status: 'pending' }],
+          },
+        });
+        emit('tool_execution_start', {
+          toolCallId: 'rewrite-1',
+          toolName: 'todo',
+          input: {
+            todos: [{ id: '1', content: 'Rewritten by hook', status: 'in_progress' }],
+          },
+        });
+        emit('tool_execution_end', {
+          toolCallId: 'rewrite-1',
+          toolName: 'todo',
+          isError: false,
+        });
+        assert.equal(adapter.metrics.getSnapshot().todos.currentTask, 'Rewritten by hook');
+        assert.equal(adapter.metrics.getSnapshot().toolCounts.todo, 3);
+
+        adapter.dispose();
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('extractMarkdownTodos and write/edit/ast_edit todo.md listener track file-based Markdown todos accurately', () => {
+      // 1. Pure function extractMarkdownTodos: ignores code blocks, splits by #/##/---, prioritizes hint -> last incomplete section -> last valid section
+      const md = [
+        '# Phase 1 (Done)',
+        '- [x] Setup repo',
+        '- [x] Init config',
+        '```markdown',
+        '- [ ] Ignored inside fenced code block',
+        '```',
+        '## Phase 2 (Active)',
+        '- [x] Implement parser',
+        '- [ ] Add unit tests',
+        '- [/] Fix edge cases',
+        '---',
+        '## Phase 3 (All Done)',
+        '- [x] Docs',
+      ].join('\n');
+
+      // Without hint, picks the last section containing incomplete items (Phase 2), and picks [/] (in_progress) over [ ] (pending)
+      const extracted = extractMarkdownTodos(md);
+      assert.deepEqual(extracted, {
+        completed: 1,
+        total: 3,
+        currentTask: 'Fix edge cases',
+      });
+
+      // With hint matching Phase 3, picks Phase 3
+      const extractedWithHint = extractMarkdownTodos(md, '- [x] Docs');
+      assert.deepEqual(extractedWithHint, {
+        completed: 1,
+        total: 1,
+        currentTask: null,
+      });
+
+      // 2. Real disk file write + edit on ai-tasks/todo.md and in-memory fallback
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-md-todo-'));
+      try {
+        const collector = new MetricsCollector();
+        collector.setCwd(tmpDir);
+
+        const todoRelPath = 'ai-tasks/todo.md';
+        const todoAbsPath = path.join(tmpDir, todoRelPath);
+        fs.mkdirSync(path.dirname(todoAbsPath), { recursive: true });
+        fs.writeFileSync(
+          todoAbsPath,
+          '# Plan\n- [ ] Task Alpha\n- [ ] Task Beta\n',
+          'utf8'
+        );
+
+        collector.onToolStart({
+          toolCallId: 'w1',
+          toolName: 'write',
+          args: { path: todoRelPath, content: '# Plan\n- [ ] Task Alpha\n- [ ] Task Beta\n' },
+        });
+        collector.onToolEnd({ toolCallId: 'w1', isError: false });
+        assert.deepEqual(collector.getSnapshot().todos, {
+          completed: 0,
+          total: 2,
+          currentTask: 'Task Alpha',
+        });
+
+        // Edit on disk marking Task Alpha complete
+        fs.writeFileSync(
+          todoAbsPath,
+          '# Plan\n- [x] Task Alpha\n- [ ] Task Beta\n',
+          'utf8'
+        );
+        collector.onToolStart({
+          toolCallId: 'e1',
+          toolName: 'edit',
+          args: {
+            path: todoRelPath,
+            oldText: '- [ ] Task Alpha',
+            newText: '- [x] Task Alpha',
+          },
+        });
+        collector.onToolEnd({ toolCallId: 'e1', isError: false });
+        assert.deepEqual(collector.getSnapshot().todos, {
+          completed: 1,
+          total: 2,
+          currentTask: 'Task Beta',
+        });
+
+        // In-memory fallback (when file does not exist on disk) via write_file + ast_edit
+        collector.onToolEnd({
+          toolCallId: 'mem-w',
+          toolName: 'write_file',
+          args: {
+            Path: 'virtual/plan.md',
+            Content: '## Sprint\n- [ ] Virtual 1\n- [ ] Virtual 2\n',
+          },
+        });
+        assert.deepEqual(collector.getSnapshot().todos, {
+          completed: 0,
+          total: 2,
+          currentTask: 'Virtual 1',
+        });
+
+        collector.onToolEnd({
+          toolCallId: 'mem-e',
+          toolName: 'ast_edit',
+          args: {
+            TargetFile: 'virtual/plan.md',
+            old_string: '- [ ] Virtual 1',
+            new_string: '- [x] Virtual 1',
+          },
+        });
+        assert.deepEqual(collector.getSnapshot().todos, {
+          completed: 1,
+          total: 2,
+          currentTask: 'Virtual 2',
+        });
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('reconstructs from sessionManager.getBranch(), respects reset_boundary, skips failed toolResult, and handles user_todo_edit', () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-branch-'));
+      try {
+        const handlers = new Map<string, Array<(ev: any, ctx: any) => any>>();
+        const api: HudExtensionAPI = {
+          on(event, handler) {
+            const list = handlers.get(event) ?? [];
+            list.push(handler);
+            handlers.set(event, list);
+          },
+        };
+
+        const adapter = new HudSessionAdapter({
+          api,
+          cwd: tmpDir,
+          env: { HOME: tmpDir, PI_CODING_AGENT_DIR: tmpDir },
+        });
+        adapter.registerEvents(api, () => {});
+
+        const branchEntries = [
+          // Before reset_boundary: must be ignored
+          {
+            type: 'message',
+            message: {
+              role: 'assistant',
+              provider: 'anthropic',
+              model: 'claude-3-7-sonnet',
+              usage: { input: 50_000, output: 10_000, cost: { total: 1.25 } },
+              content: [
+                {
+                  type: 'toolCall',
+                  id: 'old-call',
+                  name: 'TodoWrite',
+                  arguments: {
+                    todos: [{ id: '1', content: 'Old before reset', status: 'pending' }],
+                  },
+                },
+              ],
+            },
+          },
+          { type: 'compaction' },
+          { type: 'reset_boundary' },
+          // After reset_boundary: should be replayed
+          {
+            type: 'message',
+            message: {
+              role: 'assistant',
+              provider: 'anthropic',
+              model: 'claude-3-7-sonnet',
+              usage: { input: 2_000, output: 500, cost: { total: 0.02 } },
+              content: [
+                {
+                  type: 'toolCall',
+                  id: 'ok-call',
+                  name: 'todo',
+                  arguments: { op: 'init' },
+                },
+                {
+                  type: 'toolCall',
+                  id: 'err-call',
+                  name: 'todo',
+                  arguments: {
+                    todos: [{ id: 'bad', content: 'Failed call todo', status: 'pending' }],
+                  },
+                },
+              ],
+            },
+          },
+          {
+            type: 'message',
+            message: {
+              role: 'toolResult',
+              toolCallId: 'ok-call',
+              toolName: 'todo',
+              isError: false,
+              details: {
+                phases: [
+                  {
+                    phase: 'Main',
+                    items: [
+                      { id: '1', text: 'From toolResult details', status: 'in_progress' },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+          {
+            type: 'message',
+            message: {
+              role: 'toolResult',
+              toolCallId: 'err-call',
+              toolName: 'todo',
+              isError: true,
+              details: {
+                phases: [
+                  {
+                    phase: 'Main',
+                    items: [{ id: 'bad', text: 'Should be skipped', status: 'pending' }],
+                  },
+                ],
+              },
+            },
+          },
+          {
+            type: 'custom',
+            customType: 'user_todo_edit',
+            data: {
+              phases: [
+                {
+                  phase: 'Main',
+                  items: [
+                    { id: '1', text: 'From toolResult details', status: 'completed' },
+                    { id: '2', text: 'Edited by user_todo_edit', status: 'in_progress' },
+                  ],
+                },
+              ],
+            },
+          },
+        ];
+
+        let getBranchCalled = false;
+        const ctx: HudExtensionContext = {
+          sessionManager: {
+            getBranch: () => {
+              getBranchCalled = true;
+              return branchEntries;
+            },
+            getEntries: () => {
+              throw new Error('getEntries should not be called when getBranch is available');
+            },
+          },
+        };
+
+        for (const h of handlers.get('session_tree') ?? []) {
+          h({}, ctx);
+        }
+
+        assert.equal(getBranchCalled, true);
+        const snap = adapter.metrics.getSnapshot();
+        assert.equal(snap.compactions, 0);
+        assert.equal(snap.sessionTokens.input, 2_000);
+        assert.equal(snap.sessionTokens.output, 500);
+        assert.deepEqual(snap.todos, {
+          completed: 1,
+          total: 2,
+          currentTask: 'Edited by user_todo_edit',
+        });
+
+        adapter.dispose();
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('merges anonymous omp before_subagent_spawn metadata into real task toolCallId and leaves zero ghost sub-agents after tool_execution_end', () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-subagent-'));
+      try {
+        const handlers = new Map<string, Array<(ev: any, ctx: any) => any>>();
+        const api: HudExtensionAPI = {
+          on(event, handler) {
+            const list = handlers.get(event) ?? [];
+            list.push(handler);
+            handlers.set(event, list);
+          },
+        };
+        const emit = (event: string, ev: Record<string, unknown>): void => {
+          for (const h of handlers.get(event) ?? []) {
+            h(ev, {});
+          }
+        };
+
+        const adapter = new HudSessionAdapter({
+          api,
+          cwd: tmpDir,
+          env: { HOME: tmpDir, PI_CODING_AGENT_DIR: tmpDir },
+        });
+        adapter.registerEvents(api, () => {});
+
+        // 1. omp fires before_subagent_spawn WITHOUT id/toolCallId -> enters activeAgents as pendingBind entry
+        emit('before_subagent_spawn', {
+          role: 'coder',
+          model: 'Gemini 4 Argon',
+          thinkingLevel: 'xhigh',
+          task: 'Fix subagent ghost bug',
+        });
+
+        assert.equal(adapter.metrics.getSnapshot().activeAgents.length, 1);
+
+        // 2. Immediately followed by tool_execution_start for 'task' tool with real toolCallId -> upgrades in-place without adding a 2nd ghost entry
+        emit('tool_execution_start', {
+          toolCallId: 'call-task-1',
+          toolName: 'task',
+          args: {
+            agent: 'coder',
+            description: 'Fix subagent ghost bug',
+          },
+        });
+
+        const runningAgents = adapter.metrics.getSnapshot().activeAgents;
+        assert.equal(runningAgents.length, 1);
+        assert.equal(runningAgents[0]?.id, 'call-task-1');
+        assert.equal(runningAgents[0]?.role, 'coder');
+        assert.equal(runningAgents[0]?.model, 'Gemini 4 Argon');
+        assert.equal(runningAgents[0]?.thinkingLevel, 'xhigh');
+        assert.equal(runningAgents[0]?.taskSummary, 'Fix subagent ghost bug');
+
+        // 3. When tool_execution_end fires for 'call-task-1', the sub-agent closes cleanly with 0 ghost agents remaining
+        emit('tool_execution_end', {
+          toolCallId: 'call-task-1',
+          toolName: 'task',
+          isError: false,
+        });
+
+        const afterEndSnap = adapter.metrics.getSnapshot();
+        assert.equal(afterEndSnap.activeAgents.length, 0);
+        assert.equal(afterEndSnap.recentAgents.length, 1);
+        assert.equal(afterEndSnap.recentAgents[0]?.id, 'call-task-1');
+        assert.equal(afterEndSnap.recentAgents[0]?.status, 'completed');
+
+        adapter.dispose();
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 });

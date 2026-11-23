@@ -62,14 +62,14 @@ function runCliResult(
 }
 
 describe('bin/pi-hub.mjs CLI', () => {
-  it('outputs version 0.1.0 and help message with install/uninstall/doctor/config', () => {
+  it('outputs version 0.1.1 and help message with install/uninstall/doctor/config', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-cli-test-'));
     try {
       const verOut = runCli(['--version'], tmpHome).trim();
-      assert.equal(verOut, '0.1.0');
+      assert.equal(verOut, '0.1.1');
 
       const shortVerOut = runCli(['-V'], tmpHome).trim();
-      assert.equal(shortVerOut, '0.1.0');
+      assert.equal(shortVerOut, '0.1.1');
 
       const helpOut = runCli(['--help'], tmpHome);
       assert.match(helpOut, /install/);
@@ -147,7 +147,7 @@ describe('bin/pi-hub.mjs CLI', () => {
         DEEPSEEK_API_KEY: 'sk-deepseek-super-secret-value',
       });
       const doctorJson = JSON.parse(doctorRaw);
-      assert.equal(doctorJson.version, '0.1.0');
+      assert.equal(doctorJson.version, '0.1.1');
       assert.equal(doctorJson.targets.pi.extensionLink.installed, true);
       assert.equal(doctorJson.targets.omp.extensionLink.installed, true);
       assert.equal(doctorJson.targets.pi.coexistence.tokenStats, true);
