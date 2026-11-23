@@ -1,0 +1,352 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { HostKind } from '../host/sdk-types.ts';
+import { createDefaultConfig } from './defaults.ts';
+import { CONFIG_PRESETS } from './presets.ts';
+import type { DeepPartial, HudConfig, HudElement, PresetName } from './types.ts';
+
+export type HudPaths = {
+  agentDir: string;
+  dataDir: string;
+  configFile: string;
+  quotaCacheFile: string;
+  fallbackConfigFile: string;
+  projectConfigFile?: string;
+};
+
+const MAX_CONFIG_FILE_BYTES = 64 * 1024;
+const MAX_JSON_DEPTH = 8;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+const VALID_ELEMENTS = new Set<HudElement>([
+  'project',
+  'context',
+  'usage',
+  'promptCache',
+  'cacheHitRate',
+  'memory',
+  'environment',
+  'tools',
+  'skills',
+  'mcp',
+  'agents',
+  'todos',
+  'sessionTokens',
+  'cost',
+  'extensionStatuses',
+]);
+
+function resolvePiAgentDir(homeDir: string, env: NodeJS.ProcessEnv): string {
+  if (env.PI_CODING_AGENT_DIR?.trim()) {
+    return path.resolve(env.PI_CODING_AGENT_DIR.trim());
+  }
+  return path.join(homeDir, '.pi', 'agent');
+}
+
+function resolveOmpAgentDir(homeDir: string, env: NodeJS.ProcessEnv): string {
+  if (env.OMP_AGENT_DIR?.trim()) {
+    return path.resolve(env.OMP_AGENT_DIR.trim());
+  }
+  if (env.OMP_HOME?.trim()) {
+    return path.join(path.resolve(env.OMP_HOME.trim()), 'agent');
+  }
+  return path.join(homeDir, '.omp', 'agent');
+}
+
+export function resolveHudPaths(
+  hostKind: HostKind = 'pi',
+  env: NodeJS.ProcessEnv = process.env,
+  cwd?: string
+): HudPaths {
+  const homeDir = env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir();
+  const piAgentDir = resolvePiAgentDir(homeDir, env);
+  const ompAgentDir = resolveOmpAgentDir(homeDir, env);
+  const piHubDir = path.join(piAgentDir, 'pi-hub');
+  const ompHubDir = path.join(ompAgentDir, 'pi-hub');
+
+  let agentDir: string;
+  let dataDir: string;
+  let fallbackDir: string;
+
+  if (env.PI_HUB_DIR?.trim()) {
+    dataDir = path.resolve(env.PI_HUB_DIR.trim());
+    agentDir = hostKind === 'omp' ? ompAgentDir : piAgentDir;
+    fallbackDir = hostKind === 'omp' ? piHubDir : ompHubDir;
+  } else if (hostKind === 'omp') {
+    agentDir = ompAgentDir;
+    dataDir = ompHubDir;
+    fallbackDir = piHubDir;
+  } else {
+    agentDir = piAgentDir;
+    dataDir = piHubDir;
+    fallbackDir = ompHubDir;
+  }
+
+  const configFile = path.join(dataDir, 'config.json');
+  const quotaCacheFile = path.join(dataDir, 'quota-cache.json');
+  const fallbackConfigFile = path.join(fallbackDir, 'config.json');
+  const projectConfigFile = cwd ? path.join(path.resolve(cwd), '.pi-hub.json') : undefined;
+
+  return {
+    agentDir,
+    dataDir,
+    configFile,
+    quotaCacheFile,
+    fallbackConfigFile,
+    projectConfigFile,
+  };
+}
+
+function sanitizeJsonObject(value: unknown, depth = 0): unknown {
+  if (depth > MAX_JSON_DEPTH) {
+    return undefined;
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 128)
+      .map((item) => sanitizeJsonObject(item, depth + 1))
+      .filter((item) => item !== undefined);
+  }
+  const clean: Record<string, unknown> = Object.create(null);
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (FORBIDDEN_KEYS.has(k)) {
+      continue;
+    }
+    const sanitizedVal = sanitizeJsonObject(v, depth + 1);
+    if (sanitizedVal !== undefined) {
+      clean[k] = sanitizedVal;
+    }
+  }
+  return clean;
+}
+
+export function safeParseJsonFile(filePath: string): Record<string, unknown> | null {
+  try {
+    if (!fs.existsSync(filePath)) {
+      return null;
+    }
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > MAX_CONFIG_FILE_BYTES) {
+      return null;
+    }
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return sanitizeJsonObject(parsed, 0) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function mergePlainObject<T extends Record<string, any>>(target: T, source: unknown): T {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    return target;
+  }
+  const result: Record<string, any> = { ...target };
+  const srcObj = source as Record<string, unknown>;
+  for (const key of Object.keys(target)) {
+    if (FORBIDDEN_KEYS.has(key) || !(key in srcObj)) {
+      continue;
+    }
+    const incoming = srcObj[key];
+    const current = target[key];
+    if (incoming === undefined || incoming === null) {
+      continue;
+    }
+    if (Array.isArray(current)) {
+      if (Array.isArray(incoming)) {
+        result[key] = [...incoming];
+      }
+    } else if (typeof current === 'object' && current !== null) {
+      if (typeof incoming === 'object' && !Array.isArray(incoming)) {
+        result[key] = { ...current, ...(incoming as Record<string, unknown>) };
+      }
+    } else if (
+      typeof current === typeof incoming ||
+      key === 'unicode' ||
+      key === 'pathLevels'
+    ) {
+      if (typeof incoming === 'number' && !Number.isFinite(incoming)) {
+        continue;
+      }
+      result[key] = incoming;
+    }
+  }
+  return result as T;
+}
+
+export function mergeHudConfig(
+  base: HudConfig,
+  rawOverlay: Record<string, unknown> | null,
+  applyPresetOverlay = true
+): HudConfig {
+  if (!rawOverlay) {
+    return base;
+  }
+
+  let working = {
+    ...base,
+    elementOrder: [...base.elementOrder],
+    gitStatus: { ...base.gitStatus },
+    jjStatus: { ...base.jjStatus },
+    quotaProviderOverrides: { ...base.quotaProviderOverrides },
+    disabledQuotaProviders: [...base.disabledQuotaProviders],
+    display: { ...base.display },
+    colors: { ...base.colors },
+  };
+
+  const presetName = rawOverlay.preset as PresetName | undefined;
+  if (applyPresetOverlay && presetName && presetName !== 'custom' && presetName in CONFIG_PRESETS) {
+    const presetOverlay = CONFIG_PRESETS[presetName as Exclude<PresetName, 'custom'>];
+    working = mergeHudConfig(working, presetOverlay as unknown as Record<string, unknown>, false);
+    working.preset = presetName;
+  } else if (presetName === 'custom') {
+    working.preset = 'custom';
+  }
+
+  if (typeof rawOverlay.language === 'string') {
+    working.language = rawOverlay.language as HudConfig['language'];
+  }
+  if (rawOverlay.lineLayout === 'compact' || rawOverlay.lineLayout === 'expanded') {
+    working.lineLayout = rawOverlay.lineLayout;
+  }
+  if (
+    rawOverlay.placement === 'auto' ||
+    rawOverlay.placement === 'footer' ||
+    rawOverlay.placement === 'widget'
+  ) {
+    working.placement = rawOverlay.placement;
+  }
+  if (typeof rawOverlay.showSeparators === 'boolean') {
+    working.showSeparators = rawOverlay.showSeparators;
+  }
+  if (
+    rawOverlay.pathLevels === 1 ||
+    rawOverlay.pathLevels === 2 ||
+    rawOverlay.pathLevels === 3 ||
+    rawOverlay.pathLevels === 'full'
+  ) {
+    working.pathLevels = rawOverlay.pathLevels;
+  }
+  if (typeof rawOverlay.maxWidth === 'number' && Number.isFinite(rawOverlay.maxWidth)) {
+    working.maxWidth = Math.max(0, Math.floor(rawOverlay.maxWidth));
+  }
+  if (typeof rawOverlay.forceMaxWidth === 'boolean') {
+    working.forceMaxWidth = rawOverlay.forceMaxWidth;
+  }
+  if (
+    typeof rawOverlay.quotaRefreshIntervalMs === 'number' &&
+    Number.isFinite(rawOverlay.quotaRefreshIntervalMs)
+  ) {
+    working.quotaRefreshIntervalMs = Math.max(5000, Math.floor(rawOverlay.quotaRefreshIntervalMs));
+  }
+
+  if (Array.isArray(rawOverlay.elementOrder)) {
+    const valid = rawOverlay.elementOrder.filter(
+      (item): item is HudElement => typeof item === 'string' && VALID_ELEMENTS.has(item as HudElement)
+    );
+    if (valid.length > 0) {
+      working.elementOrder = valid;
+    }
+  }
+
+  if (Array.isArray(rawOverlay.disabledQuotaProviders)) {
+    working.disabledQuotaProviders = rawOverlay.disabledQuotaProviders.filter(
+      (item): item is string => typeof item === 'string'
+    );
+  }
+
+  if (
+    rawOverlay.quotaProviderOverrides &&
+    typeof rawOverlay.quotaProviderOverrides === 'object' &&
+    !Array.isArray(rawOverlay.quotaProviderOverrides)
+  ) {
+    const overrides: Record<string, string> = { ...working.quotaProviderOverrides };
+    for (const [k, v] of Object.entries(rawOverlay.quotaProviderOverrides as Record<string, unknown>)) {
+      if (!FORBIDDEN_KEYS.has(k) && typeof v === 'string') {
+        overrides[k] = v;
+      }
+    }
+    working.quotaProviderOverrides = overrides;
+  }
+
+  working.gitStatus = mergePlainObject(working.gitStatus, rawOverlay.gitStatus);
+  working.jjStatus = mergePlainObject(working.jjStatus, rawOverlay.jjStatus);
+  working.display = mergePlainObject(working.display, rawOverlay.display);
+
+  if (rawOverlay.colors && typeof rawOverlay.colors === 'object' && !Array.isArray(rawOverlay.colors)) {
+    const colors: Record<string, any> = { ...working.colors };
+    for (const [k, v] of Object.entries(rawOverlay.colors as Record<string, unknown>)) {
+      if (
+        !FORBIDDEN_KEYS.has(k) &&
+        (typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)))
+      ) {
+        colors[k] = v;
+      }
+    }
+    working.colors = colors;
+  }
+
+  return working;
+}
+
+export function loadHudConfig(paths: HudPaths): HudConfig {
+  let config = createDefaultConfig();
+
+  const primaryRaw = safeParseJsonFile(paths.configFile);
+  if (primaryRaw) {
+    config = mergeHudConfig(config, primaryRaw);
+  } else if (paths.fallbackConfigFile && paths.fallbackConfigFile !== paths.configFile) {
+    const fallbackRaw = safeParseJsonFile(paths.fallbackConfigFile);
+    if (fallbackRaw) {
+      config = mergeHudConfig(config, fallbackRaw);
+    }
+  }
+
+  if (paths.projectConfigFile) {
+    const projectRaw = safeParseJsonFile(paths.projectConfigFile);
+    if (projectRaw) {
+      config = mergeHudConfig(config, projectRaw);
+    }
+  }
+
+  return config;
+}
+
+export function saveHudConfig(paths: HudPaths, partialOrFull: DeepPartial<HudConfig> | HudConfig): HudConfig {
+  const existing = loadHudConfig({
+    ...paths,
+    projectConfigFile: undefined,
+  });
+  const merged = mergeHudConfig(
+    existing,
+    sanitizeJsonObject(partialOrFull, 0) as Record<string, unknown> | null
+  );
+
+  fs.mkdirSync(paths.dataDir, { recursive: true });
+  const tmpFile = `${paths.configFile}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, `${JSON.stringify(merged, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpFile, paths.configFile);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpFile)) {
+        fs.unlinkSync(tmpFile);
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+    throw err;
+  }
+
+  return merged;
+}
