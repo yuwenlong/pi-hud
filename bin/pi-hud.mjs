@@ -263,7 +263,7 @@ function writeJsonAtomic(filePath, data, mode) {
 
 function isLinkTo(linkPath, source) {
   try {
-    return fs.lstatSync(linkPath).isSymbolicLink() && fs.realpathSync(linkPath) === fs.realpathSync(source);
+    return fs.lstatSync(linkPath).isSymbolicLink() && isSameDirectory(linkPath, source);
   } catch {
     return false;
   }
@@ -272,7 +272,11 @@ function isLinkTo(linkPath, source) {
 function isSameDirectory(left, right) {
   if (left === right) return true;
   try {
-    return fs.realpathSync(left) === fs.realpathSync(right);
+    const leftStat = fs.statSync(left, { bigint: true });
+    const rightStat = fs.statSync(right, { bigint: true });
+    if (!leftStat.isDirectory() || !rightStat.isDirectory()) return false;
+    return (leftStat.ino !== 0n && leftStat.ino === rightStat.ino && leftStat.dev === rightStat.dev) ||
+      fs.realpathSync.native(left) === fs.realpathSync.native(right);
   } catch {
     return false;
   }
@@ -314,7 +318,7 @@ function checkExtensionExists(target, extName) {
 
 function readLocalHudPackage(sourcePath) {
   try {
-    const resolved = fs.realpathSync(sourcePath);
+    const resolved = fs.realpathSync.native(sourcePath);
     const file = fs.statSync(resolved).isFile();
     const parent = path.dirname(resolved);
     const root = file ? (path.basename(parent) === "dist" ? path.dirname(parent) : parent) : resolved;
