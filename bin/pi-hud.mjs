@@ -31,7 +31,10 @@ const [configDir, configExt] = fs.existsSync(new URL("../tsconfig.json", import.
   : ["../dist/config", "js"];
 const [
   { applyPreset, CONFIG_PRESETS },
-  { findHudConfigWriteConflict, loadHudConfig, managedHudDataMarker, resolveHudPaths, resolveOmpPaths, saveHudConfig },
+  {
+    findHudConfigWriteConflict, loadHudConfig, managedHudDataMarker, readManagedHudData,
+    recordManagedHudDataLinks, resolveHudPaths, resolveOmpPaths, saveHudConfig,
+  },
 ] = await Promise.all([
   import(`${configDir}/presets.${configExt}`),
   import(`${configDir}/reader.${configExt}`),
@@ -581,7 +584,7 @@ function runInstall(flags) {
     const info = targetPaths[t];
     initInstallConfig(info, placement, quotaMode);
     const links = [info.linkPath, ...info.skills.map(({ link }) => link)];
-    recordManagedLinks(managedHudDataMarker(info.paths), links);
+    recordManagedHudDataLinks(info.paths, links);
     recordManagedLinks(managedCheckoutMarker(), links);
     createDirectoryLink(info.linkPath, REPO_ROOT);
     console.log(`[${t}] Linked extension: ${info.linkPath} -> ${REPO_ROOT}`);
@@ -628,10 +631,11 @@ function isHudSkillLink(linkPath, name) {
 }
 
 function purgeOwnedData(paths) {
-  const marker = managedHudDataMarker(paths);
-  const links = managedLinks(marker);
-  if (links === null || links.some((link) => fs.existsSync(link))) return;
-  for (const file of [paths.configFile, paths.quotaCacheFile, marker]) {
+  const receipt = readManagedHudData(paths);
+  if (!receipt || receipt.links.some((link) => fs.existsSync(link)) || findHudConfigWriteConflict(paths)) return;
+  const files = [paths.configFile, managedHudDataMarker(paths)];
+  if (receipt.ownsCache) files.push(paths.quotaCacheFile);
+  for (const file of files) {
     if (lstatIfPresent(file)?.isFile()) fs.unlinkSync(file);
   }
   try {
@@ -639,7 +643,7 @@ function purgeOwnedData(paths) {
   } catch (err) {
     if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(err?.code)) throw err;
   }
-  console.log(`Purged config and cache files from ${paths.dataDir}`);
+  console.log(`Purged owned HUD data from ${paths.dataDir}`);
 }
 
 function checkoutHasOnlyUpstreamData(gitDir) {

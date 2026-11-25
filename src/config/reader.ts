@@ -342,6 +342,33 @@ export function managedHudDataMarker(paths: HudPaths): string {
   return path.join(paths.dataDir, '.pi-hud-managed');
 }
 
+export function readManagedHudData(paths: HudPaths): { links: string[]; ownsCache: boolean } | null {
+  const marker = managedHudDataMarker(paths);
+  try {
+    if (!fs.lstatSync(paths.dataDir).isDirectory() || !fs.lstatSync(marker).isFile()) return null;
+    const [owner, ...records] = fs.readFileSync(marker, 'utf8').trimEnd().split(/\r?\n/);
+    if (owner !== 'pi-hud' && owner !== 'pi-hud:config') return null;
+    const links: unknown[] = records.map((record) => JSON.parse(record));
+    if (!links.every((link): link is string => typeof link === 'string' && path.isAbsolute(link))) return null;
+    return { links, ownsCache: owner === 'pi-hud' };
+  } catch {
+    return null;
+  }
+}
+
+function ensureManagedHudData(paths: HudPaths): void {
+  const marker = managedHudDataMarker(paths);
+  if (fs.lstatSync(marker, { throwIfNoEntry: false })) return;
+  const hasExistingCache = fs.lstatSync(paths.quotaCacheFile, { throwIfNoEntry: false });
+  // Claim the validated configuration without taking ownership of a pre-existing cache.
+  const owner = hasExistingCache ? 'pi-hud:config' : 'pi-hud';
+  try {
+    fs.writeFileSync(marker, `${owner}\n`, { mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+}
+
 function isConfigSubset(raw: unknown, normalized: unknown): boolean {
   if (isDeepStrictEqual(raw, normalized)) return true;
   if (!raw || !normalized || typeof raw !== 'object' || typeof normalized !== 'object' ||
@@ -361,10 +388,23 @@ export function findHudConfigWriteConflict(paths: HudPaths): string | undefined 
       const normalized = mergeHudConfig(createDefaultConfig(), sanitizeJsonObject(raw, 0) as Record<string, unknown>);
       // Older saves wrote the complete HUD configuration, including our nested display and quota settings.
       if (isDeepStrictEqual(raw, normalized)) return;
-      if (paths.dataDir === path.join(paths.agentDir, 'pi-hud') && isConfigSubset(raw, normalized)) return;
+      const managed = paths.dataDir === path.join(paths.agentDir, 'pi-hud') || readManagedHudData(paths) !== null;
+      if (managed && isConfigSubset(raw, normalized)) return;
     }
   }
   return paths.configFile;
+}
+
+export function recordManagedHudDataLinks(paths: HudPaths, links: string[]): void {
+  if (findHudConfigWriteConflict(paths)) return;
+  fs.mkdirSync(paths.dataDir, { recursive: true });
+  ensureManagedHudData(paths);
+  const receipt = readManagedHudData(paths);
+  if (receipt === null) return;
+  const missing = links.filter((link) => !receipt.links.includes(link));
+  if (missing.length) {
+    fs.appendFileSync(managedHudDataMarker(paths), missing.map((link) => `${JSON.stringify(link)}\n`).join(''));
+  }
 }
 
 export function saveHudConfig(
@@ -385,9 +425,6 @@ export function saveHudConfig(
   );
 
   fs.mkdirSync(paths.dataDir, { recursive: true });
-  const marker = managedHudDataMarker(paths);
-  const mayClaim = !fs.lstatSync(marker, { throwIfNoEntry: false }) &&
-    !fs.lstatSync(paths.quotaCacheFile, { throwIfNoEntry: false });
   const tmpFile = `${paths.configFile}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(tmpFile, `${JSON.stringify(merged, null, 2)}\n`, {
@@ -405,13 +442,7 @@ export function saveHudConfig(
     }
     throw err;
   }
-  if (mayClaim) {
-    try {
-      fs.writeFileSync(marker, 'pi-hud\n', { mode: 0o600, flag: 'wx' });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-    }
-  }
+  ensureManagedHudData(paths);
 
   return merged;
 }

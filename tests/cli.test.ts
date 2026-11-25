@@ -497,6 +497,81 @@ describe('bin/pi-hud.mjs CLI', () => {
     }
   });
 
+  it('records both hosts when installing over an unchanged legacy shared configuration', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-shared-legacy-'));
+    try {
+      for (const [first, last] of [['pi', 'omp'], ['omp', 'pi']] as const) {
+        const home = path.join(tmpHome, first);
+        const shared = path.join(home, 'legacy custom data');
+        const piDir = path.join(home, 'custom-pi');
+        const ompDir = path.join(home, 'custom-omp');
+        const links = { pi: path.join(piDir, 'extensions', 'pi-hud'), omp: path.join(ompDir, 'extensions', 'pi-hud') };
+        const config = path.join(shared, 'config.json');
+        const cache = path.join(shared, 'quota-cache.json');
+        const marker = path.join(shared, '.pi-hud-managed');
+        const original = JSON.stringify(createDefaultConfig());
+        const sharedEnv = { PI_HUB_DIR: shared };
+        const installEnv = { ...sharedEnv, PI_CODING_AGENT_DIR: piDir, OMP_AGENT_DIR: ompDir };
+        const uninstallEnv = {
+          pi: { ...sharedEnv, PI_CODING_AGENT_DIR: piDir, OMP_AGENT_DIR: path.join(home, 'unselected-omp') },
+          omp: { ...sharedEnv, OMP_AGENT_DIR: ompDir },
+        };
+        fs.mkdirSync(shared, { recursive: true });
+        fs.writeFileSync(config, original);
+        if (first === 'omp') fs.writeFileSync(cache, 'pre-existing other application data');
+
+        runCli(['install', '--target=both'], home, installEnv);
+        assert.equal(fs.readFileSync(config, 'utf8'), original);
+        const initialMarker = fs.readFileSync(marker, 'utf8');
+        assert.ok(initialMarker.includes(JSON.stringify(links.pi)));
+        assert.ok(initialMarker.includes(JSON.stringify(links.omp)));
+        runCli(['config', 'set', 'language', 'zh-Hant', '--target=pi'], home, installEnv);
+        const updatedConfig = fs.readFileSync(config, 'utf8');
+        assert.equal(fs.readFileSync(marker, 'utf8'), initialMarker);
+
+        runCli(['uninstall', `--target=${first}`, '--purge'], home, uninstallEnv[first]);
+        assert.equal(fs.readFileSync(config, 'utf8'), updatedConfig);
+        assert.equal(fs.lstatSync(links[last]).isSymbolicLink(), true);
+        runCli(['uninstall', `--target=${last}`, '--purge'], home, uninstallEnv[last]);
+        assert.equal(fs.existsSync(config), false);
+        if (first === 'omp') assert.equal(fs.readFileSync(cache, 'utf8'), 'pre-existing other application data');
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('writes managed partial config but preserves private fields outside the HUD schema', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-managed-partial-'));
+    try {
+      const env = { PI_HUD_DIR: path.join(tmpHome, 'managed config directory') };
+      const config = path.join(env.PI_HUD_DIR, 'config.json');
+      const partial = { display: { customLine: 'owned HUD text' }, language: 'zh-Hant' };
+      runCli(['install', '--target=pi'], tmpHome, env);
+      const actions = [
+        ['config', 'set', 'placement', 'widget', '--target=pi'],
+        ['install', '--placement=widget', '--target=pi'],
+      ];
+      for (const action of actions) {
+        fs.writeFileSync(config, JSON.stringify(partial));
+        assert.match(runCli(['config', 'get', 'display.customLine', '--target=pi'], tmpHome, env), /owned HUD text/);
+        runCli(action, tmpHome, env);
+        const result = JSON.parse(fs.readFileSync(config, 'utf8'));
+        assert.equal(result.placement, 'widget');
+        assert.equal(result.language, partial.language);
+        assert.equal(result.display.customLine, partial.display.customLine);
+      }
+
+      const external = JSON.stringify({ ...partial, privateSetting: 'other application' });
+      fs.writeFileSync(config, external);
+      for (const action of actions) assert.equal(runCliResult(action, tmpHome, env).status, 1);
+      runCli(['uninstall', '--purge', '--target=pi'], tmpHome, env);
+      assert.equal(fs.readFileSync(config, 'utf8'), external);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
   it('finds Oh My Pi registrations from settings, YAML, an ancestor workspace, and XDG', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-omp-discovery-test-'));
     try {
