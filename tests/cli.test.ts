@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createDefaultConfig } from '../src/config/defaults.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +25,7 @@ function buildCleanEnv(
   delete env.OMP_AGENT_DIR;
   delete env.OMP_HOME;
   delete env.OMP_PROFILE;
+  delete env.PI_PROFILE;
   delete env.PI_CONFIG_DIR;
   delete env.XDG_DATA_HOME;
   delete env.XDG_CONFIG_HOME;
@@ -392,8 +394,48 @@ describe('bin/pi-hud.mjs CLI', () => {
       fs.symlinkSync(externalDir, dataLink, process.platform === 'win32' ? 'junction' : 'dir');
       for (const PI_HUD_DIR of [dataLink, externalDir]) {
         assert.equal(runCliResult(['install', '--target=pi', '--placement=widget'], tmpHome, { PI_HUD_DIR }).status, 1);
+        assert.equal(runCliResult(['config', 'set', 'placement', 'widget', '--target=pi'], tmpHome, { PI_HUD_DIR }).status, 1);
         assert.equal(fs.readFileSync(configPath, 'utf8'), original);
         assert.equal(fs.existsSync(path.join(tmpHome, '.pi', 'agent', 'extensions', 'pi-hud')), false);
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('updates configuration created by the CLI and adopts the complete legacy config', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-config-ownership-'));
+    try {
+      for (const kind of ['fresh-cli', 'legacy-fallback', 'legacy-custom']) {
+        const home = path.join(tmpHome, kind);
+        const agent = path.join(home, '.pi', 'agent');
+        const legacy = path.join(agent, 'pi-hub', 'config.json');
+        const legacyData = path.join(home, 'custom legacy data');
+        const env = kind === 'legacy-custom' ? { PI_HUB_DIR: legacyData } : {};
+        const configPath = path.join(kind === 'legacy-custom' ? legacyData : path.join(agent, 'pi-hud'), 'config.json');
+        const preferences = createDefaultConfig();
+        preferences.language = 'zh-Hant';
+        preferences.display.customLine = 'keep this setting';
+        if (kind === 'legacy-fallback') {
+          fs.mkdirSync(path.dirname(legacy), { recursive: true });
+          fs.writeFileSync(legacy, JSON.stringify(preferences));
+          runCli(['install', '--target=pi'], home);
+          assert.equal(fs.existsSync(configPath), false);
+        }
+        if (kind === 'legacy-custom') {
+          fs.mkdirSync(legacyData, { recursive: true });
+          fs.writeFileSync(configPath, JSON.stringify(preferences));
+        } else {
+          runCli(['config', 'set', 'language', 'zh-Hant', '--target=pi'], home);
+          runCli(['config', 'set', 'display.customLine', 'keep this setting', '--target=pi'], home);
+          assert.ok(fs.existsSync(path.join(path.dirname(configPath), '.pi-hud-managed')));
+        }
+        runCli(['install', '--target=pi', '--placement=widget'], home, env);
+        const updated = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        assert.equal(updated.placement, 'widget');
+        assert.equal(updated.language, preferences.language);
+        assert.equal(updated.display.customLine, preferences.display.customLine);
+        if (kind === 'legacy-fallback') assert.equal(fs.readFileSync(legacy, 'utf8'), JSON.stringify(preferences));
       }
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
@@ -440,13 +482,14 @@ describe('bin/pi-hud.mjs CLI', () => {
         const configPath = path.join(shared, 'config.json');
         const config = fs.readFileSync(configPath, 'utf8');
 
-        runCli(['uninstall', `--target=${first}`, '--purge'], home, { ...sharedEnv, ...environment[first] });
+        const uninstallEnv = { pi: installEnv, omp: { ...sharedEnv, ...environment.omp } };
+        runCli(['uninstall', `--target=${first}`, '--purge'], home, uninstallEnv[first]);
         assert.equal(fs.readFileSync(configPath, 'utf8'), config);
         const remaining = agents[last];
         assert.equal(fs.lstatSync(path.join(remaining, 'extensions', 'pi-hud')).isSymbolicLink(), true);
         assert.equal(fs.lstatSync(path.join(remaining, 'skills', 'pi-hud')).isSymbolicLink(), true);
 
-        runCli(['uninstall', `--target=${last}`, '--purge'], home, { ...sharedEnv, ...environment[last] });
+        runCli(['uninstall', `--target=${last}`, '--purge'], home, uninstallEnv[last]);
         assert.equal(fs.existsSync(configPath), false);
       }
     } finally {
@@ -519,6 +562,44 @@ describe('bin/pi-hud.mjs CLI', () => {
       assert.equal(fs.lstatSync(path.join(agent, 'extensions', 'pi-hud')).isSymbolicLink(), true);
       assert.equal(fs.existsSync(path.join(agent, 'pi-hud', 'config.json')), true);
       assert.equal(fs.existsSync(path.join(tmpHome, '.omp', 'agent', 'extensions', 'pi-hud')), false);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('uses PI_PROFILE as the fallback and checks the active XDG profile plugins', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-omp-xdg-profile-'));
+    try {
+      const legacy = path.join(tmpHome, 'old-checkout');
+      fs.mkdirSync(legacy);
+      fs.writeFileSync(path.join(legacy, 'package.json'), '{"name":"pi-hub","omp":{"extensions":["./index.ts"]}}');
+      const XDG_DATA_HOME = path.join(tmpHome, 'data');
+      const xdgPlugin = path.join(XDG_DATA_HOME, 'omp', 'profiles', 'work', 'plugins', 'node_modules', 'pi-hub');
+      fs.mkdirSync(path.dirname(xdgPlugin), { recursive: true });
+      fs.symlinkSync(legacy, xdgPlugin, process.platform === 'win32' ? 'junction' : 'dir');
+      const agent = path.join(tmpHome, '.myomp', 'profiles', 'work', 'agent');
+      const env = { PI_PROFILE: 'work', PI_CONFIG_DIR: '.myomp', XDG_DATA_HOME };
+      const nativeEnv = { ...env, OMP_PROFILE: 'work', PI_PROFILE: 'ignored' };
+      for (const profileEnv of [env, nativeEnv]) {
+        const result = runCliResult(['install', '--target=omp'], tmpHome, profileEnv);
+        assert.equal(result.status, 1);
+        assert.ok(result.stderr.includes(xdgPlugin));
+      }
+      fs.unlinkSync(xdgPlugin);
+      const project = path.join(tmpHome, 'project');
+      const projectConfig = path.join(project, '.omp', 'config.yml');
+      fs.mkdirSync(path.dirname(projectConfig), { recursive: true });
+      fs.writeFileSync(projectConfig, `extensions: [${JSON.stringify(legacy)}]\n`);
+      const projectResult = runCliResult(['install', '--target=omp'], tmpHome, env, project);
+      assert.equal(projectResult.status, 1);
+      assert.ok(projectResult.stderr.includes(projectConfig));
+      fs.unlinkSync(projectConfig);
+      runCli(['install', '--target=omp'], tmpHome, env);
+      assert.equal(fs.lstatSync(path.join(agent, 'extensions', 'pi-hud')).isSymbolicLink(), true);
+      const unscoped = runCli(['config', 'path', '--target=omp'], tmpHome, {
+        ...env, OMP_PROFILE: 'default', PI_CODING_AGENT_DIR: agent,
+      });
+      assert.ok(unscoped.includes(path.join(tmpHome, '.myomp', 'agent', 'pi-hud', 'config.json')));
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }

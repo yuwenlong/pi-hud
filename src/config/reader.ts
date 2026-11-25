@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { HostKind } from '../host/sdk-types.ts';
 import { createDefaultConfig } from './defaults.ts';
 import { CONFIG_PRESETS } from './presets.ts';
@@ -47,24 +48,43 @@ function resolvePiAgentDir(homeDir: string, env: NodeJS.ProcessEnv): string {
   return path.join(homeDir, '.pi', 'agent');
 }
 
-function resolveOmpAgentDir(homeDir: string, env: NodeJS.ProcessEnv): string {
-  if (env.OMP_AGENT_DIR?.trim()) {
-    return path.resolve(env.OMP_AGENT_DIR.trim());
-  }
-  if (env.OMP_HOME?.trim()) {
-    return path.join(path.resolve(env.OMP_HOME.trim()), 'agent');
-  }
-  const configDir = env.PI_CONFIG_DIR?.trim();
-  const profile = env.OMP_PROFILE?.trim();
-  const ompHome = path.join(homeDir, configDir || '.omp');
+function ompProfile(value: string | undefined): string | undefined {
+  const profile = value?.trim();
   if (profile && profile !== 'default' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) &&
       !/(?:\.$|^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$))/.test(profile)) {
-    return path.join(ompHome, 'profiles', profile, 'agent');
+    return profile;
   }
-  if ((configDir || profile) && env.PI_CODING_AGENT_DIR?.trim()) {
-    return path.resolve(env.PI_CODING_AGENT_DIR.trim());
-  }
-  return path.join(ompHome, 'agent');
+}
+
+export function resolveOmpPaths(env: NodeJS.ProcessEnv = process.env) {
+  const homeDir = env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir();
+  const configName = env.PI_CONFIG_DIR || '.omp';
+  const ompHome = path.join(homeDir, configName);
+  const profile = ompProfile(env.OMP_PROFILE ?? env.PI_PROFILE);
+  const legacyProfile = ompProfile(env.PI_PROFILE);
+  const configRoot = profile ? path.join(ompHome, 'profiles', profile) : ompHome;
+  const defaultAgent = path.join(configRoot, 'agent');
+  const legacyAgent = legacyProfile && path.join(ompHome, 'profiles', legacyProfile, 'agent');
+  const nativeOverride = env.PI_CODING_AGENT_DIR;
+  const nativeAgent = !profile && nativeOverride && nativeOverride !== legacyAgent
+    ? path.resolve(nativeOverride) : defaultAgent;
+
+  const xdgRoot = env.XDG_DATA_HOME && path.join(env.XDG_DATA_HOME, 'omp');
+  const xdgProfileRoot = xdgRoot && (profile ? path.join(xdgRoot, 'profiles', profile) : xdgRoot);
+  // OMP only uses XDG data after the selected profile root has been created.
+  const dataRoot = nativeAgent === defaultAgent && xdgProfileRoot && fs.existsSync(xdgProfileRoot)
+    ? xdgProfileRoot : configRoot;
+
+  const customHome = env.OMP_HOME?.trim();
+  const customAgent = env.OMP_AGENT_DIR?.trim();
+  const agentDir = customAgent ? path.resolve(customAgent)
+    : customHome ? path.resolve(customHome, 'agent') : nativeAgent;
+  const customRoot = customHome ? path.resolve(customHome) : customAgent ? path.dirname(agentDir) : undefined;
+  return {
+    configName, configRoot, nativeAgent, agentDir,
+    pluginsDir: path.join(dataRoot, 'plugins'),
+    customPluginsDir: customRoot && path.join(customRoot, 'plugins'),
+  };
 }
 
 export function resolveHudPaths(
@@ -74,7 +94,7 @@ export function resolveHudPaths(
 ): HudPaths {
   const homeDir = env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir();
   const piAgentDir = resolvePiAgentDir(homeDir, env);
-  const ompAgentDir = resolveOmpAgentDir(homeDir, env);
+  const ompAgentDir = resolveOmpPaths(env).agentDir;
   const agentDir = hostKind === 'omp' ? ompAgentDir : piAgentDir;
   const fallbackAgentDir = hostKind === 'omp' ? piAgentDir : ompAgentDir;
   const customDir = env.PI_HUD_DIR?.trim() || env.PI_HUB_DIR?.trim();
@@ -119,7 +139,7 @@ function sanitizeJsonObject(value: unknown, depth = 0): unknown {
   return clean;
 }
 
-export function safeParseJsonFile(filePath: string): Record<string, unknown> | null {
+function readConfigObject(filePath: string): Record<string, unknown> | null {
   try {
     if (!fs.existsSync(filePath)) {
       return null;
@@ -133,10 +153,14 @@ export function safeParseJsonFile(filePath: string): Record<string, unknown> | n
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
     }
-    return sanitizeJsonObject(parsed, 0) as Record<string, unknown>;
+    return parsed;
   } catch {
     return null;
   }
+}
+
+export function safeParseJsonFile(filePath: string): Record<string, unknown> | null {
+  return sanitizeJsonObject(readConfigObject(filePath), 0) as Record<string, unknown> | null;
 }
 
 function mergePlainObject<T extends Record<string, any>>(target: T, source: unknown): T {
@@ -314,8 +338,43 @@ export function loadHudConfig(paths: HudPaths): HudConfig {
   return config;
 }
 
-export function saveHudConfig(paths: HudPaths, partialOrFull: DeepPartial<HudConfig> | HudConfig): HudConfig {
-  const existing = loadHudConfig({
+export function managedHudDataMarker(paths: HudPaths): string {
+  return path.join(paths.dataDir, '.pi-hud-managed');
+}
+
+function isConfigSubset(raw: unknown, normalized: unknown): boolean {
+  if (isDeepStrictEqual(raw, normalized)) return true;
+  if (!raw || !normalized || typeof raw !== 'object' || typeof normalized !== 'object' ||
+      Array.isArray(raw) || Array.isArray(normalized)) return false;
+  const fields = normalized as Record<string, unknown>;
+  return Object.entries(raw).every(([key, value]) => Object.hasOwn(fields, key) && isConfigSubset(value, fields[key]));
+}
+
+export function findHudConfigWriteConflict(paths: HudPaths): string | undefined {
+  const directory = fs.lstatSync(paths.dataDir, { throwIfNoEntry: false });
+  if (directory && !directory.isDirectory()) return paths.dataDir;
+  const file = fs.lstatSync(paths.configFile, { throwIfNoEntry: false });
+  if (!file) return;
+  if (file.isFile() && paths.configFile === path.join(paths.dataDir, 'config.json')) {
+    const raw = readConfigObject(paths.configFile);
+    if (raw) {
+      const normalized = mergeHudConfig(createDefaultConfig(), sanitizeJsonObject(raw, 0) as Record<string, unknown>);
+      // Older saves wrote the complete HUD configuration, including our nested display and quota settings.
+      if (isDeepStrictEqual(raw, normalized)) return;
+      if (paths.dataDir === path.join(paths.agentDir, 'pi-hud') && isConfigSubset(raw, normalized)) return;
+    }
+  }
+  return paths.configFile;
+}
+
+export function saveHudConfig(
+  paths: HudPaths,
+  partialOrFull: DeepPartial<HudConfig> | HudConfig,
+  { reset = false } = {},
+): HudConfig {
+  const conflict = findHudConfigWriteConflict(paths);
+  if (conflict) throw new Error(`Cannot write to an unmanaged configuration path: ${conflict}`);
+  const existing = reset ? createDefaultConfig() : loadHudConfig({
     ...paths,
     projectConfigFile: undefined,
     legacyProjectConfigFile: undefined,
@@ -326,6 +385,9 @@ export function saveHudConfig(paths: HudPaths, partialOrFull: DeepPartial<HudCon
   );
 
   fs.mkdirSync(paths.dataDir, { recursive: true });
+  const marker = managedHudDataMarker(paths);
+  const mayClaim = !fs.lstatSync(marker, { throwIfNoEntry: false }) &&
+    !fs.lstatSync(paths.quotaCacheFile, { throwIfNoEntry: false });
   const tmpFile = `${paths.configFile}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(tmpFile, `${JSON.stringify(merged, null, 2)}\n`, {
@@ -342,6 +404,13 @@ export function saveHudConfig(paths: HudPaths, partialOrFull: DeepPartial<HudCon
       // Ignore cleanup errors
     }
     throw err;
+  }
+  if (mayClaim) {
+    try {
+      fs.writeFileSync(marker, 'pi-hud\n', { mode: 0o600, flag: 'wx' });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
   }
 
   return merged;

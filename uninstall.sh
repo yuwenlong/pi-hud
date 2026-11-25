@@ -57,15 +57,28 @@ else
   PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
   PI_AGENT_DIR="${PI_AGENT_DIR%/}"
 
+  valid_omp_profile() {
+    local name="$1"
+    name="${name#"${name%%[![:space:]]*}"}"
+    name="${name%"${name##*[![:space:]]}"}"
+    if [[ "$name" != default && "$name" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ && ! "$name" =~ (\.$|^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)) ]]; then
+      printf '%s' "$name"
+    fi
+  }
   OMP_CONFIG_NAME="${PI_CONFIG_DIR:-.omp}"
-  OMP_PROFILE_NAME="${OMP_PROFILE:-default}"
+  OMP_PROFILE_NAME="$(valid_omp_profile "${OMP_PROFILE-${PI_PROFILE:-}}")"
+  OMP_LEGACY_PROFILE="$(valid_omp_profile "${PI_PROFILE:-}")"
+  OMP_LEGACY_AGENT=""
+  if [[ -n "$OMP_LEGACY_PROFILE" ]]; then
+    OMP_LEGACY_AGENT="$HOME/${OMP_CONFIG_NAME#/}/profiles/$OMP_LEGACY_PROFILE/agent"
+  fi
   if [[ -n "${OMP_AGENT_DIR:-}" ]]; then
     OMP_AGENT_RESOLVED="${OMP_AGENT_DIR%/}"
   elif [[ -n "${OMP_HOME:-}" ]]; then
     OMP_AGENT_RESOLVED="${OMP_HOME%/}/agent"
-  elif [[ "$OMP_PROFILE_NAME" != default && "$OMP_PROFILE_NAME" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ && ! "$OMP_PROFILE_NAME" =~ (\.$|^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)) ]]; then
+  elif [[ -n "$OMP_PROFILE_NAME" ]]; then
     OMP_AGENT_RESOLVED="$HOME/${OMP_CONFIG_NAME#/}/profiles/$OMP_PROFILE_NAME/agent"
-  elif [[ -n "${PI_CONFIG_DIR:-}${OMP_PROFILE:-}" && -n "${PI_CODING_AGENT_DIR:-}" ]]; then
+  elif [[ -n "${PI_CODING_AGENT_DIR:-}" && "$PI_CODING_AGENT_DIR" != "$OMP_LEGACY_AGENT" ]]; then
     OMP_AGENT_RESOLVED="$PI_AGENT_DIR"
   else
     OMP_AGENT_RESOLVED="$HOME/${OMP_CONFIG_NAME#/}/agent"

@@ -68,7 +68,7 @@ rtk: active
 
 ## 一键安装
 
-安装脚本默认将仓库克隆至 `~/.pi-hud`（可通过 `PI_HUD_INSTALL_DIR` 自定义），并在所选宿主目录建立 `extensions/pi-hud`、`skills/pi-hud` 和 `skills/pi-hud-config` 链接。默认宿主目录为 `~/.pi/agent` 和 `~/.omp/agent`，可通过 `PI_CODING_AGENT_DIR`、`OMP_AGENT_DIR` 与 `OMP_HOME` 自定义，脚本也支持 Oh My Pi 的 `OMP_PROFILE` 和 `PI_CONFIG_DIR`。运行环境要求 **Node.js >= 22.18.0**。
+安装脚本默认将仓库克隆至 `~/.pi-hud`（可通过 `PI_HUD_INSTALL_DIR` 自定义），并在所选宿主目录建立 `extensions/pi-hud`、`skills/pi-hud` 和 `skills/pi-hud-config` 链接。默认宿主目录为 `~/.pi/agent` 和 `~/.omp/agent`，可通过 `PI_CODING_AGENT_DIR`、`OMP_AGENT_DIR` 与 `OMP_HOME` 自定义。脚本也支持 Oh My Pi 的 `PI_CONFIG_DIR`、`OMP_PROFILE` 及其旧别名 `PI_PROFILE`。运行环境要求 **Node.js >= 22.18.0**。
 
 ### Linux / macOS / WSL
 
@@ -121,7 +121,7 @@ bash ~/.pi-hud/scripts/install.sh --quota=table
 3. 若使用过 `omp plugin link` 或 `omp plugin install`，请在原安装作用域中执行 `omp plugin uninstall pi-hub`。插件目录可能位于 `~/.omp`、项目上级的 `.omp` 或 `$XDG_DATA_HOME/omp`。若在移动或更新仓库后找不到旧插件名，请先确认插件目录中的 `node_modules/pi-hub` 指向原 HUD 仓库，再移除这个链接。
 4. 按上方说明安装 `pi-hud`，然后重启宿主。每个宿主选一种安装方式。继续通过宿主管理时，可执行 `pi install git:github.com/yuwenlong/pi-hud` 或 `omp plugin link <pi-hud 仓库路径>`。若曾用 `npm link` 注册旧 CLI，可执行 `npm unlink -g pi-hub`，再从新版仓库执行 `npm link`。
 
-新版无法读取对应的新文件时，会回退到旧的 `pi-hub/config.json` 或项目级 `.pi-hub.json`。修改设置时写入 `pi-hud/config.json` 或自定义数据目录。也可以在新路径尚无配置时手工复制旧文件。旧仓库、配置和缓存会保留，`/hud` 用法照旧。
+新版无法读取对应的新文件时，会回退到旧的 `pi-hub/config.json` 或项目级 `.pi-hub.json`。修改设置时写入 `pi-hud/config.json` 或自定义数据目录。旧 CLI 在自定义目录生成的完整 HUD 配置可以原位更新，也可在新路径尚无配置时手工复制旧文件。`/hud` 用法照旧。
 
 如有自定义环境变量，可将 `PI_HUB_` 前缀改为 `PI_HUD_`，适用于 `INSTALL_DIR`、`REPO_URL`、`DIR`、`HOST`、`LANG` 和 `ASCII`。旧变量仍可作为回退。运行 `node ~/.pi-hud/bin/pi-hud.mjs config path --target=both` 可查看当前配置的写入路径。
 

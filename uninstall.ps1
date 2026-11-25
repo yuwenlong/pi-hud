@@ -21,6 +21,13 @@ function Resolve-PhysicalDirectory([string]$Directory, [int]$Depth = 0) {
     }
 }
 
+function Read-OmpProfile([string]$Value) {
+    if (!$Value) { return }
+    $Name = $Value.Trim()
+    if ($Name -cne "default" -and $Name -cmatch '^[a-z0-9][a-z0-9._-]{0,63}$' -and
+        $Name -cnotmatch '(\.$|^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$))') { return $Name }
+}
+
 $InstallDir = if ($env:PI_HUD_INSTALL_DIR -and $env:PI_HUD_INSTALL_DIR.Trim()) {
     $env:PI_HUD_INSTALL_DIR.Trim()
 } elseif ($env:PI_HUB_INSTALL_DIR -and $env:PI_HUB_INSTALL_DIR.Trim()) {
@@ -91,17 +98,18 @@ if ($UseNodeCli) {
         Join-Path $HOME ".pi\agent"
     }
 
-    $OmpConfigName = if ($env:PI_CONFIG_DIR) { $env:PI_CONFIG_DIR.Trim() } else { ".omp" }
-    $OmpProfile = if ($env:OMP_PROFILE) { $env:OMP_PROFILE.Trim() } else { "default" }
+    $OmpConfigName = if ($env:PI_CONFIG_DIR) { $env:PI_CONFIG_DIR } else { ".omp" }
+    $OmpProfile = if ($null -ne $env:OMP_PROFILE) { Read-OmpProfile $env:OMP_PROFILE } else { Read-OmpProfile $env:PI_PROFILE }
+    $LegacyProfile = Read-OmpProfile $env:PI_PROFILE
     $OmpConfigRoot = Join-Path $HOME $OmpConfigName
+    $LegacyAgent = if ($LegacyProfile) { Join-Path $OmpConfigRoot "profiles\$LegacyProfile\agent" }
     $OmpAgentDir = if ($env:OMP_AGENT_DIR -and $env:OMP_AGENT_DIR.Trim()) {
         $env:OMP_AGENT_DIR.Trim()
     } elseif ($env:OMP_HOME -and $env:OMP_HOME.Trim()) {
         Join-Path $env:OMP_HOME.Trim() "agent"
-    } elseif ($OmpProfile -cne "default" -and $OmpProfile -cmatch '^[a-z0-9][a-z0-9._-]{0,63}$' -and
-              $OmpProfile -cnotmatch '(\.$|^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$))') {
+    } elseif ($OmpProfile) {
         Join-Path $OmpConfigRoot "profiles\$OmpProfile\agent"
-    } elseif (($env:PI_CONFIG_DIR -or $env:OMP_PROFILE) -and $env:PI_CODING_AGENT_DIR) {
+    } elseif ($env:PI_CODING_AGENT_DIR -and $env:PI_CODING_AGENT_DIR -cne $LegacyAgent) {
         $PiAgentDir
     } else {
         Join-Path $OmpConfigRoot "agent"

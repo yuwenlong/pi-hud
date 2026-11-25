@@ -30,11 +30,9 @@ const [configDir, configExt] = fs.existsSync(new URL("../tsconfig.json", import.
   ? ["../src/config", "ts"]
   : ["../dist/config", "js"];
 const [
-  { createDefaultConfig },
   { applyPreset, CONFIG_PRESETS },
-  { loadHudConfig, resolveHudPaths, saveHudConfig },
+  { findHudConfigWriteConflict, loadHudConfig, managedHudDataMarker, resolveHudPaths, resolveOmpPaths, saveHudConfig },
 ] = await Promise.all([
-  import(`${configDir}/defaults.${configExt}`),
   import(`${configDir}/presets.${configExt}`),
   import(`${configDir}/reader.${configExt}`),
 ]);
@@ -83,19 +81,11 @@ function resolveTargetPaths(env = process.env) {
   const ompPaths = resolveHudPaths("omp", env);
   const { agentDir: piAgentDir } = piPaths;
   const { agentDir: ompAgentDir } = ompPaths;
-  const ompConfigName = env.PI_CONFIG_DIR?.trim() || ".omp";
-  const ompHome = path.join(homeDir, ompConfigName);
-  const ompBaseDir = env.OMP_HOME?.trim() ? path.resolve(env.OMP_HOME.trim()) : path.dirname(ompAgentDir);
-  const scopedProfile = env.OMP_PROFILE?.trim() && env.OMP_PROFILE.trim() !== "default";
-  const ompGlobalDirs = new Set([
-    ompAgentDir,
-    scopedProfile ? ompBaseDir : ompHome,
-    ...(!scopedProfile ? [path.join(ompHome, "agent")] : []),
-    ...(!scopedProfile && env.PI_CODING_AGENT_DIR?.trim() ? [path.resolve(env.PI_CODING_AGENT_DIR.trim())] : []),
-    ...(!scopedProfile && env.XDG_CONFIG_HOME?.trim() ? [path.resolve(env.XDG_CONFIG_HOME.trim(), "omp")] : []),
-  ]);
-  const ompProjects = ompProjectDirs(ompConfigName);
-  const xdgData = env.XDG_DATA_HOME?.trim() || path.join(homeDir, ".local", "share");
+  const ompLayout = resolveOmpPaths(env);
+  const ompGlobalDirs = new Set([ompAgentDir, ompLayout.nativeAgent, ompLayout.configRoot]);
+  // Project settings stay under .omp even when PI_CONFIG_DIR changes plugin discovery.
+  const ompProjects = ompProjectDirs(".omp");
+  const ompPluginProjects = ompLayout.configName === ".omp" ? ompProjects : ompProjectDirs(ompLayout.configName);
 
   return {
     homeDir,
@@ -125,9 +115,9 @@ function resolveTargetPaths(env = process.env) {
         ...ompProjects.map((dir) => ({ dir, scope: "project" })),
       ],
       pluginsDirs: new Set([
-        path.join(ompBaseDir, "plugins"),
-        ...(!scopedProfile ? [path.join(ompHome, "plugins"), path.resolve(xdgData, "omp", "plugins")] : []),
-        ...ompProjects.map((dir) => path.join(dir, "plugins")),
+        ompLayout.pluginsDir,
+        ...(ompLayout.customPluginsDir ? [ompLayout.customPluginsDir] : []),
+        ...ompPluginProjects.map((dir) => path.join(dir, "plugins")),
       ]),
     },
   };
@@ -401,7 +391,7 @@ function readOmpYamlExtensions(configPath, scope) {
   const result = spawnSync("omp", ["config", "list", `--scope=${scope}`, "--json"], {
     encoding: "utf8",
     cwd: scope === "project" ? path.dirname(configDir) : process.cwd(),
-    env: scope === "global" ? { ...process.env, OMP_PROFILE: "default", PI_CODING_AGENT_DIR: configDir } : process.env,
+    env: scope === "global" ? { ...process.env, OMP_PROFILE: "default", PI_PROFILE: "", PI_CODING_AGENT_DIR: configDir } : process.env,
     timeout: 2500,
   });
   if (result.status === 0) {
@@ -516,20 +506,8 @@ function recordManagedLinks(marker, links) {
   if (missing.length) fs.appendFileSync(marker, missing.map((link) => `${JSON.stringify(link)}\n`).join(""));
 }
 
-function managedDataMarker(paths) {
-  return path.join(paths.dataDir, `.${MANAGED_MARKER}`);
-}
-
 function managedCheckoutMarker() {
   return path.join(REPO_ROOT, ".git", MANAGED_MARKER);
-}
-
-function findInstallConfigConflict(paths, placement, quotaMode) {
-  if (existingConfigPath(paths) && !placement && !quotaMode) return;
-  const data = lstatIfPresent(paths.dataDir);
-  if (data && !data.isDirectory()) return paths.dataDir;
-  const config = lstatIfPresent(paths.configFile);
-  if (config && (!config.isFile() || managedLinks(managedDataMarker(paths)) === null)) return paths.configFile;
 }
 
 function initInstallConfig(info, placement, quotaMode) {
@@ -539,18 +517,10 @@ function initInstallConfig(info, placement, quotaMode) {
     console.log(`[${info.name}] Preserved existing config: ${configPath}`);
     return;
   }
-  const mayClaim = !lstatIfPresent(paths.configFile) && !lstatIfPresent(paths.quotaCacheFile);
   const overrides = {};
   if (placement) overrides.placement = placement;
   if (quotaMode) overrides.display = { quotaStyle: quotaMode };
   saveHudConfig(paths, overrides);
-  if (mayClaim && lstatIfPresent(paths.dataDir)?.isDirectory()) {
-    try {
-      fs.writeFileSync(managedDataMarker(paths), "pi-hud\n", { mode: 0o600, flag: "wx" });
-    } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
-    }
-  }
   console.log(`[${info.name}] Initialized config: ${paths.configFile}`);
 }
 
@@ -588,7 +558,8 @@ function runInstall(flags) {
   const allowedLinks = new Set([targetPaths.pi.linkPath, targetPaths.omp.linkPath]);
   for (const t of targets) {
     const info = targetPaths[t];
-    const configConflict = findInstallConfigConflict(info.paths, placement, quotaMode);
+    const writesConfig = !existingConfigPath(info.paths) || placement || quotaMode;
+    const configConflict = writesConfig && findHudConfigWriteConflict(info.paths);
     if (configConflict) {
       console.error(`❌ Error: [${t}] Cannot write to an unmanaged configuration path: ${configConflict}`);
       process.exit(1);
@@ -610,7 +581,7 @@ function runInstall(flags) {
     const info = targetPaths[t];
     initInstallConfig(info, placement, quotaMode);
     const links = [info.linkPath, ...info.skills.map(({ link }) => link)];
-    recordManagedLinks(managedDataMarker(info.paths), links);
+    recordManagedLinks(managedHudDataMarker(info.paths), links);
     recordManagedLinks(managedCheckoutMarker(), links);
     createDirectoryLink(info.linkPath, REPO_ROOT);
     console.log(`[${t}] Linked extension: ${info.linkPath} -> ${REPO_ROOT}`);
@@ -657,7 +628,7 @@ function isHudSkillLink(linkPath, name) {
 }
 
 function purgeOwnedData(paths) {
-  const marker = managedDataMarker(paths);
+  const marker = managedHudDataMarker(paths);
   const links = managedLinks(marker);
   if (links === null || links.some((link) => fs.existsSync(link))) return;
   for (const file of [paths.configFile, paths.quotaCacheFile, marker]) {
@@ -1149,8 +1120,7 @@ function runConfig(positionals, flags) {
   if (action === "reset") {
     for (const t of targets) {
       const paths = resolveHudPaths(t);
-      const cfg = createDefaultConfig();
-      writeJsonAtomic(paths.configFile, cfg, 0o600);
+      saveHudConfig(paths, {}, { reset: true });
       console.log(`[${t}] Reset configuration to defaults (${paths.configFile})`);
     }
     return;
