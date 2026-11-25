@@ -1,10 +1,7 @@
-import { applyPreset, CONFIG_PRESETS } from '../config/presets.ts';
 import type {
   Language,
   LineLayoutType,
   PlacementMode,
-  PresetName,
-  QuotaStyleMode,
 } from '../config/types.ts';
 import type { HudSessionAdapter } from '../host/adapter.ts';
 import type {
@@ -201,14 +198,10 @@ export async function handleHudCommand(
   }
 
   if (sub === 'minimal' || sub === 'essential' || sub === 'full') {
-    const presetName = sub as PresetName;
-    if (presetName in CONFIG_PRESETS) {
-      const next = applyPreset(adapter.config, presetName);
-      adapter.updateConfig(next);
-      uiController.mount(ctx);
-      sendFeedback(ctx, `[pi-hud] Applied preset: ${presetName}`, 'info');
-      return;
-    }
+    adapter.updateConfig({ preset: sub });
+    uiController.mount(ctx);
+    sendFeedback(ctx, `[pi-hud] Applied preset: ${sub}`, 'info');
+    return;
   }
 
   if (sub === 'compact' || sub === 'expanded') {
@@ -234,12 +227,7 @@ export async function handleHudCommand(
     }
 
     if (mode === 'all' || mode === 'table') {
-      adapter.updateConfig({
-        display: {
-          ...adapter.config.display,
-          quotaStyle: 'table' as QuotaStyleMode,
-        },
-      });
+      adapter.updateConfig({ display: { quotaStyle: 'table' } });
       uiController.mount(ctx);
       sendFeedback(
         ctx,
@@ -250,12 +238,7 @@ export async function handleHudCommand(
     }
 
     if (mode === 'active') {
-      adapter.updateConfig({
-        display: {
-          ...adapter.config.display,
-          quotaStyle: 'active' as QuotaStyleMode,
-        },
-      });
+      adapter.updateConfig({ display: { quotaStyle: 'active' } });
       uiController.mount(ctx);
       sendFeedback(
         ctx,
@@ -266,12 +249,7 @@ export async function handleHudCommand(
     }
 
     if (mode === 'compact' || mode === 'minimal') {
-      adapter.updateConfig({
-        display: {
-          ...adapter.config.display,
-          quotaStyle: mode as QuotaStyleMode,
-        },
-      });
+      adapter.updateConfig({ display: { quotaStyle: mode } });
       uiController.mount(ctx);
       sendFeedback(ctx, `[pi-hud] Quota style set to: ${mode}`, 'info');
       return;

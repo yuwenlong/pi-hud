@@ -118,6 +118,7 @@ export {
   parseJjTemplateOutput,
   parseProcMeminfo,
   piHudExtension,
+  piHudExtension as piHubExtension,
   QUOTA_ADAPTERS,
   QuotaEngine,
   registerHudCommand,
