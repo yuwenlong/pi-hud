@@ -67,11 +67,19 @@ if (Test-Path -LiteralPath (Join-Path $InstallDir ".git")) {
         Write-Error "Local modifications detected in $InstallDir. Stash them or re-run with --force to discard."
         exit 1
     }
-    # Check the existing tracking ref before a shallow fetch moves its history boundary.
-    & git -C $InstallDir merge-base --is-ancestor HEAD refs/remotes/origin/main
+    $LocalHead = (& git -C $InstallDir rev-parse --verify HEAD)
     if ($LASTEXITCODE -ne 0) {
-        Write-Error "Cannot confirm that origin/main contains all local commits in $InstallDir. Update this checkout manually."
+        Write-Error "Failed to resolve HEAD in $InstallDir."
         exit 1
+    }
+    & git -C $InstallDir merge-base --is-ancestor $LocalHead refs/remotes/origin/main
+    if ($LASTEXITCODE -ne 0) {
+        # A previous shallow fetch may have moved origin/main before reset ran.
+        $UpstreamTips = (& git -C $InstallDir reflog show --format=%H refs/remotes/origin/main refs/remotes/origin/HEAD)
+        if ($LASTEXITCODE -ne 0 -or $LocalHead -cnotin $UpstreamTips) {
+            Write-Error "Cannot confirm that origin/main contains all local commits in $InstallDir. Update this checkout manually."
+            exit 1
+        }
     }
     & git -C $InstallDir fetch --depth 1 origin main
     if ($LASTEXITCODE -ne 0) {

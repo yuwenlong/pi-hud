@@ -133,4 +133,36 @@ describe('Git data in installer-managed checkouts', { skip: process.platform ===
     assert.notEqual(updated.status, 0);
     assert.match(updated.stderr, /local commits/i);
   });
+
+  it('retries an update interrupted after fetching a new shallow tip', (t) => {
+    const { origin, checkout, git, install } = createManagedCheckout(t);
+    const previousTip = git(checkout, 'rev-parse', 'HEAD');
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'next release');
+    git(checkout, 'fetch', '--depth', '1', 'origin', 'main');
+    const fetchedTip = git(checkout, 'rev-parse', 'refs/remotes/origin/main');
+    assert.notEqual(fetchedTip, previousTip);
+    assert.equal(git(checkout, 'rev-parse', 'HEAD'), previousTip);
+
+    const updated = install();
+    assert.ifError(updated.error);
+    assert.equal(updated.status, 0, updated.stderr);
+    assert.equal(git(checkout, 'rev-parse', 'HEAD'), fetchedTip);
+    assert.equal(git(checkout, 'rev-parse', '--is-shallow-repository'), 'true');
+  });
+
+  it('preserves a local work branch when retrying after fetching a new shallow tip', (t) => {
+    const { origin, checkout, git, install } = createManagedCheckout(t);
+    git(checkout, 'switch', '-c', 'user-work');
+    git(checkout, 'commit', '-q', '--allow-empty', '-m', 'local work');
+    const localCommit = git(checkout, 'rev-parse', 'HEAD');
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'next release');
+    git(checkout, 'fetch', '--depth', '1', 'origin', 'main');
+
+    const updated = install('--force');
+    assert.ifError(updated.error);
+    assert.notEqual(updated.status, 0);
+    assert.match(updated.stderr, /local commits/i);
+    assert.equal(git(checkout, 'symbolic-ref', '--short', 'HEAD'), 'user-work');
+    assert.equal(git(checkout, 'rev-parse', 'HEAD'), localCommit);
+  });
 });
