@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +23,7 @@ function buildCleanEnv(
   delete env.PI_CODING_AGENT_DIR;
   delete env.OMP_AGENT_DIR;
   delete env.OMP_HOME;
+  delete env.XDG_DATA_HOME;
   delete env.PI_HUD_DIR;
   delete env.PI_HUB_DIR;
 
@@ -53,10 +54,11 @@ function runCli(
 function runCliResult(
   args: string[],
   homeDir: string,
-  extraEnv?: Record<string, string | undefined>
+  extraEnv?: Record<string, string | undefined>,
+  cwd = REPO_ROOT
 ) {
   return spawnSync(process.execPath, [CLI_PATH, ...args], {
-    cwd: REPO_ROOT,
+    cwd,
     encoding: 'utf8',
     env: buildCleanEnv(homeDir, extraEnv),
   });
@@ -91,6 +93,9 @@ describe('bin/pi-hud.mjs CLI', () => {
       fs.mkdirSync(ompAgentDir, { recursive: true });
 
       const piSettingsPath = path.join(piAgentDir, 'settings.json');
+      const otherSkill = path.join(piAgentDir, 'skills', 'hud', 'SKILL.md');
+      fs.mkdirSync(path.dirname(otherSkill), { recursive: true });
+      fs.writeFileSync(otherSkill, 'User skill');
       fs.writeFileSync(
         piSettingsPath,
         JSON.stringify({ packages: ['npm:@liziy/token-stats'] }, null, 2),
@@ -113,6 +118,12 @@ describe('bin/pi-hud.mjs CLI', () => {
       const ompLink = path.join(ompAgentDir, 'extensions', 'pi-hud');
       assert.equal(fs.lstatSync(piLink).isSymbolicLink(), true);
       assert.equal(fs.lstatSync(ompLink).isSymbolicLink(), true);
+      for (const agentDir of [piAgentDir, ompAgentDir]) {
+        for (const skill of ['hud', 'hud-config']) {
+          const installed = path.join(agentDir, 'skills', `pi-${skill}`, 'SKILL.md');
+          assert.equal(fs.realpathSync(installed), path.join(REPO_ROOT, 'skills', skill, 'SKILL.md'));
+        }
+      }
 
       const piConfigPath = path.join(piAgentDir, 'pi-hud', 'config.json');
       const ompConfigPath = path.join(ompAgentDir, 'pi-hud', 'config.json');
@@ -162,6 +173,11 @@ describe('bin/pi-hud.mjs CLI', () => {
       assert.equal(fs.existsSync(ompLink), false);
       assert.equal(fs.existsSync(path.join(piAgentDir, 'pi-hud')), false);
       assert.equal(fs.existsSync(path.join(ompAgentDir, 'pi-hud')), false);
+      assert.equal(fs.existsSync(path.join(piAgentDir, 'skills', 'pi-hud')), false);
+      assert.equal(fs.existsSync(path.join(ompAgentDir, 'skills', 'pi-hud')), false);
+      assert.equal(fs.existsSync(path.join(piAgentDir, 'skills', 'pi-hud-config')), false);
+      assert.equal(fs.existsSync(path.join(ompAgentDir, 'skills', 'pi-hud-config')), false);
+      assert.equal(fs.readFileSync(otherSkill, 'utf8'), 'User skill');
 
       // @liziy/token-stats must still be preserved after uninstall
       const afterUninstallSettings = JSON.parse(fs.readFileSync(piSettingsPath, 'utf8'));
@@ -271,22 +287,32 @@ describe('bin/pi-hud.mjs CLI', () => {
       const piAgentDir = path.join(tmpHome, '.pi', 'agent');
       fs.mkdirSync(piAgentDir, { recursive: true });
       const piSettingsPath = path.join(piAgentDir, 'settings.json');
+      const legacyDir = path.join(tmpHome, 'legacy checkout');
+      fs.mkdirSync(legacyDir);
+      fs.writeFileSync(path.join(legacyDir, 'package.json'), JSON.stringify({
+        name: 'pi-hub', pi: { extensions: ['./index.ts'] },
+      }));
+      const unrelatedDir = path.join(piAgentDir, 'github.com', 'yuwenlong', 'pi-hub');
+      fs.mkdirSync(unrelatedDir, { recursive: true });
+      fs.writeFileSync(path.join(unrelatedDir, 'package.json'), '{"name":"other-local-package"}');
       const unrelated = [
         'npm:@liziy/token-stats',
         { name: 'pi-hud-local' },
         { source: 'git:github.com/another-owner/pi-hud' },
+        'github.com/yuwenlong/pi-hub',
       ];
-      fs.writeFileSync(piSettingsPath, JSON.stringify({
-        packages: [...unrelated, { source: 'git:github.com/yuwenlong/pi-hub@v0.1.1' }],
-      }));
-
-      const result = runCliResult(['install', '--target=pi'], tmpHome);
-      assert.equal(result.status, 1);
-      assert.ok(result.stderr.includes(piSettingsPath));
-      runCli(['uninstall', '--target=pi'], tmpHome);
-
-      const after = JSON.parse(fs.readFileSync(piSettingsPath, 'utf8'));
-      assert.deepEqual(after.packages, unrelated);
+      for (const source of [
+        'git:github.com/yuwenlong/pi-hub@v0.1.1',
+        'ssh://git@github.com:22/yuwenlong/pi-hub.git',
+        pathToFileURL(legacyDir).href,
+      ]) {
+        fs.writeFileSync(piSettingsPath, JSON.stringify({ packages: [...unrelated, { source }] }));
+        const result = runCliResult(['install', '--target=pi'], tmpHome);
+        assert.equal(result.status, 1);
+        assert.ok(result.stderr.includes(piSettingsPath));
+        runCli(['uninstall', '--target=pi'], tmpHome);
+        assert.deepEqual(JSON.parse(fs.readFileSync(piSettingsPath, 'utf8')).packages, unrelated);
+      }
       runCli(['install', '--target=pi'], tmpHome);
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
@@ -297,10 +323,13 @@ describe('bin/pi-hud.mjs CLI', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-cleanup-test-'));
     try {
       const extension = path.join(tmpHome, '.pi', 'agent', 'extensions', 'pi-hud');
+      const otherSkill = path.join(tmpHome, '.pi', 'agent', 'skills', 'pi-hud-config', 'SKILL.md');
       const customDir = path.join(tmpHome, 'shared-configs');
       fs.mkdirSync(extension, { recursive: true });
       fs.mkdirSync(customDir);
       fs.writeFileSync(path.join(extension, 'keep.txt'), 'unmanaged');
+      fs.mkdirSync(path.dirname(otherSkill), { recursive: true });
+      fs.writeFileSync(otherSkill, 'User skill');
       fs.writeFileSync(path.join(customDir, 'keep.txt'), 'unrelated');
       fs.writeFileSync(path.join(customDir, 'config.json'), '{}');
 
@@ -308,8 +337,104 @@ describe('bin/pi-hud.mjs CLI', () => {
       assert.equal(runCliResult(['install', '--target=pi'], tmpHome, env).status, 1);
       runCli(['uninstall', '--target=pi', '--purge'], tmpHome, env);
       assert.equal(fs.readFileSync(path.join(extension, 'keep.txt'), 'utf8'), 'unmanaged');
+      assert.equal(fs.readFileSync(otherSkill, 'utf8'), 'User skill');
       assert.equal(fs.readFileSync(path.join(customDir, 'keep.txt'), 'utf8'), 'unrelated');
-      assert.equal(fs.existsSync(path.join(customDir, 'config.json')), false);
+      assert.equal(fs.readFileSync(path.join(customDir, 'config.json'), 'utf8'), '{}');
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves external data when the configured directory is a symlink', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-data-link-test-'));
+    try {
+      const externalDir = path.join(tmpHome, 'external-settings');
+      fs.mkdirSync(externalDir);
+      runCli(['install', '--target=both'], tmpHome, { PI_HUD_DIR: externalDir });
+      for (const file of ['config.json', 'quota-cache.json']) {
+        fs.writeFileSync(path.join(externalDir, file), 'external');
+      }
+      const dataLink = path.join(tmpHome, 'data-link');
+      fs.symlinkSync(externalDir, dataLink, process.platform === 'win32' ? 'junction' : 'dir');
+      runCli(['uninstall', '--target=both', '--purge'], tmpHome, { PI_HUD_DIR: dataLink });
+      assert.equal(fs.lstatSync(dataLink).isSymbolicLink(), true);
+      for (const file of ['config.json', 'quota-cache.json']) {
+        assert.equal(fs.readFileSync(path.join(externalDir, file), 'utf8'), 'external');
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('only purges owned shared data after both hosts have been unlinked in either order', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-shared-data-test-'));
+    try {
+      for (const [first, last] of [['pi', 'omp'], ['omp', 'pi']] as const) {
+        const home = path.join(tmpHome, first);
+        const shared = path.join(home, 'shared');
+        const agents = { pi: path.join(home, 'pi-agent'), omp: path.join(home, 'omp-agent') };
+        const environment = {
+          pi: { PI_CODING_AGENT_DIR: agents.pi },
+          omp: { OMP_AGENT_DIR: agents.omp },
+        };
+        const sharedEnv = { PI_HUD_DIR: shared };
+        runCli(['install', '--target=both'], home, { ...sharedEnv, ...environment.pi, ...environment.omp });
+        const configPath = path.join(shared, 'config.json');
+        const config = fs.readFileSync(configPath, 'utf8');
+
+        runCli(['uninstall', `--target=${first}`, '--purge'], home, { ...sharedEnv, ...environment[first] });
+        assert.equal(fs.readFileSync(configPath, 'utf8'), config);
+        const remaining = agents[last];
+        assert.equal(fs.lstatSync(path.join(remaining, 'extensions', 'pi-hud')).isSymbolicLink(), true);
+        assert.equal(fs.lstatSync(path.join(remaining, 'skills', 'pi-hud')).isSymbolicLink(), true);
+
+        runCli(['uninstall', `--target=${last}`, '--purge'], home, { ...sharedEnv, ...environment[last] });
+        assert.equal(fs.existsSync(configPath), false);
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('finds Oh My Pi registrations from settings, YAML, an ancestor workspace, and XDG', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-omp-discovery-test-'));
+    try {
+      const oldRepo = path.join(tmpHome, 'different checkout');
+      fs.mkdirSync(oldRepo);
+      fs.writeFileSync(path.join(oldRepo, 'package.json'), JSON.stringify({
+        name: 'pi-hub', omp: { extensions: ['./index.ts'] },
+      }));
+      const root = path.join(tmpHome, 'workspace');
+      const cwd = path.join(root, 'nested', 'folder');
+      const agent = path.join(tmpHome, '.omp', 'agent');
+      const xdgData = path.join(tmpHome, 'xdg-data');
+      fs.mkdirSync(agent, { recursive: true });
+      fs.mkdirSync(cwd, { recursive: true });
+      const env = { XDG_DATA_HOME: xdgData };
+      const checkConflict = (file: string) => {
+        const result = runCliResult(['install', '--target=omp'], tmpHome, env, cwd);
+        assert.equal(result.status, 1);
+        assert.ok(result.stderr.includes(file), result.stderr);
+        assert.equal(fs.existsSync(path.join(agent, 'extensions', 'pi-hud')), false);
+        fs.unlinkSync(file);
+      };
+      const settings = path.join(agent, 'settings.json');
+      fs.writeFileSync(settings, JSON.stringify({ extensions: [oldRepo] }));
+      checkConflict(settings);
+      const config = path.join(agent, 'config.yml');
+      fs.writeFileSync(config, `extensions:\n  - ${JSON.stringify(oldRepo)}\n`);
+      checkConflict(config);
+      fs.mkdirSync(path.join(root, '.omp'));
+      const projectConfig = path.join(root, '.omp', 'config.yml');
+      fs.writeFileSync(projectConfig, `extensions: [${JSON.stringify(oldRepo)}]\n`);
+      checkConflict(projectConfig);
+
+      for (const plugins of [path.join(root, '.omp', 'plugins'), path.join(xdgData, 'omp', 'plugins')]) {
+        const link = path.join(plugins, 'node_modules', 'pi-hub');
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        fs.symlinkSync(oldRepo, link, process.platform === 'win32' ? 'junction' : 'dir');
+        checkConflict(link);
+      }
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }

@@ -80,21 +80,32 @@ if ($UseNodeCli) {
     }
 
     $Links = @()
-    $DataDirs = @()
-    if ($RemovePi) {
+    if ($RemovePi -and ($PiAgentDir -ne $OmpAgentDir -or $RemoveOmp)) {
         $Links += (Join-Path $PiAgentDir "extensions\pi-hud")
-        $DataDirs += (Join-Path $PiAgentDir "pi-hud")
     }
-    if ($RemoveOmp) {
+    if ($RemoveOmp -and ($PiAgentDir -ne $OmpAgentDir -or $RemovePi)) {
         $Links += (Join-Path $OmpAgentDir "extensions\pi-hud")
-        $DataDirs += (Join-Path $OmpAgentDir "pi-hud")
     }
 
+    $KnownCheckout = if ($CliBin) { Split-Path -Parent (Split-Path -Parent $CliBin) }
     foreach ($Link in $Links) {
         $Item = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
-        if ($null -ne $Item -and (Test-Path -LiteralPath (Join-Path $Link "bin\pi-hud.mjs") -PathType Leaf)) {
+        if ($null -ne $Item -and (Test-Path -LiteralPath (Join-Path $Link "bin\pi-hud.mjs") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $Link "package.json") -PathType Leaf)) {
             $IsReparse = (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
             if ($IsReparse) {
+                $Checkout = @($Item.Target)[0]
+                if (!$Checkout -or !$KnownCheckout -or [IO.Path]::GetFullPath($Checkout) -ne [IO.Path]::GetFullPath($KnownCheckout)) {
+                    continue
+                }
+                foreach ($Skill in @("hud", "hud-config")) {
+                    $SkillLink = Join-Path (Split-Path -Parent (Split-Path -Parent $Link)) "skills\pi-$Skill"
+                    $SkillItem = Get-Item -LiteralPath $SkillLink -Force -ErrorAction SilentlyContinue
+                    if ($Checkout -and $null -ne $SkillItem -and $SkillItem.PSIsContainer -and
+                        ($SkillItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and
+                        (@($SkillItem.Target)[0] -eq (Join-Path $Checkout "skills\$Skill"))) {
+                        [System.IO.Directory]::Delete($SkillLink, $false)
+                    }
+                }
                 if ($Item.PSIsContainer -or (($Item.Attributes -band [System.IO.FileAttributes]::Directory) -ne 0)) {
                     [System.IO.Directory]::Delete($Link, $false)
                 } else {
@@ -106,41 +117,6 @@ if ($UseNodeCli) {
     }
 
     if ($Purge) {
-        if ($env:PI_HUD_DIR -and $env:PI_HUD_DIR.Trim()) {
-            $DataDirs = @($env:PI_HUD_DIR.Trim())
-        } elseif ($env:PI_HUB_DIR -and $env:PI_HUB_DIR.Trim()) {
-            $DataDirs = @($env:PI_HUB_DIR.Trim())
-        }
-        foreach ($DataDir in ($DataDirs | Select-Object -Unique)) {
-            $DataItem = Get-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
-            if ($null -ne $DataItem -and $DataItem.PSIsContainer) {
-                foreach ($Name in @("config.json", "quota-cache.json")) {
-                    $File = Join-Path $DataDir $Name
-                    if (Test-Path -LiteralPath $File -PathType Leaf) {
-                        Remove-Item -LiteralPath $File -Force
-                    }
-                }
-                $DataIsReparse = (($DataItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
-                if (-not $DataIsReparse -and $null -eq (Get-ChildItem -LiteralPath $DataDir -Force | Select-Object -First 1)) {
-                    [System.IO.Directory]::Delete($DataDir, $false)
-                }
-                Write-Host "Purged config and cache files from $DataDir"
-            }
-        }
-    }
-}
-
-if ($Purge -and (Test-Path -LiteralPath (Join-Path $InstallDir "bin\pi-hud.mjs") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $InstallDir "package.json") -PathType Leaf)) {
-    $InstallItem = Get-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
-    if ($null -ne $InstallItem) {
-        $InstallIsReparse = (($InstallItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
-        if ($InstallIsReparse -and $InstallItem.PSIsContainer) {
-            [System.IO.Directory]::Delete($InstallDir, $false)
-        } elseif ($InstallIsReparse) {
-            $InstallItem.Delete()
-        } else {
-            Remove-Item -LiteralPath $InstallDir -Recurse -Force
-        }
-        Write-Host "Removed $InstallDir"
+        Write-Warning "Node.js >= 22.18.0 and the pi-hud CLI are required to verify and purge configuration, cache, and checkout files."
     }
 }

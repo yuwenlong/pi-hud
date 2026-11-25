@@ -84,6 +84,7 @@ if (Test-Path -LiteralPath (Join-Path $InstallDir ".git")) {
     Write-Host "Cloning pi-hud to $InstallDir..." -ForegroundColor Cyan
     & git clone --depth 1 $RepoUrl $InstallDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Set-Content -LiteralPath (Join-Path $InstallDir ".git\pi-hud-managed") -Value "pi-hud" -Encoding Ascii
 }
 
 & node (Join-Path $InstallDir "bin\pi-hud.mjs") install @args

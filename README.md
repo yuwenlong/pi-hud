@@ -68,7 +68,7 @@ Context ████░░░░░░ 37% (in: 10k, cache: 42k, out: 2.5k)  RAM
 
 ## One-Line Installation
 
-The install scripts clone the repository to `~/.pi-hud` (customizable via `PI_HUD_INSTALL_DIR`) and link the extension to `~/.pi/agent/extensions/pi-hud` and/or `~/.omp/agent/extensions/pi-hud` (respecting `PI_CODING_AGENT_DIR`, `OMP_AGENT_DIR`, and `OMP_HOME`). Requires **Node.js >= 22.18.0**.
+The install scripts clone the repository to `~/.pi-hud` (customizable via `PI_HUD_INSTALL_DIR`). They link `extensions/pi-hud`, `skills/pi-hud`, and `skills/pi-hud-config` in the chosen agent directory. The default directories are `~/.pi/agent` and `~/.omp/agent`. The scripts honor `PI_CODING_AGENT_DIR`, `OMP_AGENT_DIR`, and `OMP_HOME`. Requires **Node.js >= 22.18.0**.
 
 ### Linux / macOS / WSL
 
@@ -115,8 +115,9 @@ bash ~/.pi-hud/scripts/install.sh --quota=table
 ### Upgrading from `pi-hub` (v0.1.1 and earlier)
 
 1. Close Pi and Oh My Pi. Remove the old extension entry from each host where you installed it. For a symlink or junction, check its target and unlink only the entry in `extensions/`. The old installer used `~/.pi/agent/extensions/pi-hub` and `~/.omp/agent/extensions/pi-hub`. Include any custom agent directories or manually chosen link names. Move any old copied extension directory outside `extensions/`.
-2. If you used Pi's package manager, run `pi remove <source>` with the source shown by `pi list`. Add `--local` from the project for a project package. If you configured an `extensions` path in `settings.json`, remove that entry. If you ran `omp plugin link` or `omp plugin install`, run `omp plugin uninstall pi-hub`. If the old name is already absent after moving or updating the checkout, check whether `~/.omp/plugins/node_modules/pi-hub` points to your HUD checkout and remove that link.
-3. Install `pi-hud` using the instructions above and restart your host. Choose one installation method per host. For host-managed installations, use `pi install git:github.com/yuwenlong/pi-hud` or `omp plugin link <path-to-pi-hud>`. If you previously ran `npm link` for the old CLI, run `npm unlink -g pi-hub` and rerun `npm link` from the new checkout.
+2. If you used Pi's package manager, run `pi remove <source>` with the source shown by `pi list`. Add `--local` from the project for a project package. If you configured an `extensions` path in Pi's `settings.json`, remove that entry. For Oh My Pi, remove the matching path from `extensions` in the user or project `config.yml`, or from the older `settings.json`. Use `omp config list --scope=global --json` or `omp config list --scope=project --json` from the project root to find YAML entries.
+3. If you ran `omp plugin link` or `omp plugin install`, run `omp plugin uninstall pi-hub` with the scope you used to install it. The plugin directory can be under `~/.omp`, a project ancestor's `.omp`, or `$XDG_DATA_HOME/omp`. If the old name is already absent after moving or updating the checkout, verify the target of the `node_modules/pi-hub` link in that plugin directory before unlinking it.
+4. Install `pi-hud` using the instructions above and restart your host. Choose one installation method per host. For host-managed installations, use `pi install git:github.com/yuwenlong/pi-hud` or `omp plugin link <path-to-pi-hud>`. If you previously ran `npm link` for the old CLI, run `npm unlink -g pi-hub` and rerun `npm link` from the new checkout.
 
 The new release reads your old `pi-hub/config.json` and project `.pi-hub.json` when it cannot load the corresponding new files. Configuration changes are saved to `pi-hud/config.json` or your custom data directory. You can also copy your old configuration to the new path if that path is still empty. The old repository, configuration and cache files remain on disk. `/hud` works as before.
 
@@ -129,24 +130,26 @@ If you customized environment variables, rename the `PI_HUB_` prefix to `PI_HUD_
 ### Linux / macOS / WSL
 
 ```bash
-# Remove extension symlinks (keeps config)
+# Remove extension and skill symlinks (keeps config)
 bash ~/.pi-hud/uninstall.sh
 
-# Remove symlinks, current config/cache files, and the ~/.pi-hud clone
+# Remove symlinks and purge unused, installer-owned files
 bash ~/.pi-hud/uninstall.sh --purge
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
-# Remove extension junctions
+# Remove extension and skill junctions
 & "$HOME\.pi-hud\uninstall.ps1"
 
-# Full purge
+# Also purge unused, installer-owned files
 & "$HOME\.pi-hud\uninstall.ps1" --purge
 ```
 
 For a host-managed installation, use `pi remove <source>` or `omp plugin uninstall pi-hud`.
+
+`--purge` removes verified installer-owned config and cache files and a clean checkout created by the installer once their host links are gone. It preserves resources still used by another host, pre-existing files without a receipt, linked data directories, and manual checkouts. Without a supported Node.js CLI, the scripts can unlink recognized extensions and skills and keep the data and checkout.
 
 ---
 

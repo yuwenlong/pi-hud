@@ -52,11 +52,7 @@ if [[ -n "$CLI_BIN" ]] && command -v node >/dev/null 2>&1; then
 fi
 
 if [[ "$NODE_SUPPORTED" -eq 1 ]]; then
-  if [[ $# -gt 0 ]]; then
-    node "$CLI_BIN" uninstall "$@"
-  else
-    node "$CLI_BIN" uninstall
-  fi
+  exec node "$CLI_BIN" uninstall "$@"
 else
   PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
   PI_AGENT_DIR="${PI_AGENT_DIR%/}"
@@ -90,43 +86,34 @@ else
   esac
 
   echo "🧹 Cleaning up pi-hud extension symlinks..."
-  LINKS_TO_REMOVE=()
-  DATA_DIRS_TO_PURGE=()
-  if [[ "$REMOVE_PI" -eq 1 ]]; then
-    LINKS_TO_REMOVE+=("$PI_AGENT_DIR/extensions/pi-hud")
-    DATA_DIRS_TO_PURGE+=("$PI_AGENT_DIR/pi-hud")
+  KNOWN_CHECKOUT=""
+  if [[ -n "$CLI_BIN" ]]; then
+    KNOWN_CHECKOUT="$(cd -P -- "${CLI_BIN%/bin/pi-hud.mjs}" && pwd)"
   fi
-  if [[ "$REMOVE_OMP" -eq 1 ]]; then
+  LINKS_TO_REMOVE=()
+  if [[ "$REMOVE_PI" -eq 1 && ( "$PI_AGENT_DIR" != "$OMP_AGENT_RESOLVED" || "$REMOVE_OMP" -eq 1 ) ]]; then
+    LINKS_TO_REMOVE+=("$PI_AGENT_DIR/extensions/pi-hud")
+  fi
+  if [[ "$REMOVE_OMP" -eq 1 && ( "$PI_AGENT_DIR" != "$OMP_AGENT_RESOLVED" || "$REMOVE_PI" -eq 1 ) ]]; then
     LINKS_TO_REMOVE+=("$OMP_AGENT_RESOLVED/extensions/pi-hud")
-    DATA_DIRS_TO_PURGE+=("$OMP_AGENT_RESOLVED/pi-hud")
   fi
 
   for link in "${LINKS_TO_REMOVE[@]}"; do
-    if [[ -L "$link" && -f "$link/bin/pi-hud.mjs" ]]; then
+    if [[ -L "$link" && -f "$link/bin/pi-hud.mjs" && -f "$link/package.json" ]]; then
+      checkout="$(cd -P -- "$link" && pwd)"
+      if [[ "$checkout" != "$KNOWN_CHECKOUT" ]]; then continue; fi
+      for skill in hud hud-config; do
+        skill_link="${link%/extensions/pi-hud}/skills/pi-$skill"
+        if [[ -L "$skill_link" && -f "$skill_link/SKILL.md" && "$(cd -P -- "$skill_link" && pwd)" == "$checkout/skills/$skill" ]]; then
+          rm -f -- "$skill_link"
+        fi
+      done
       rm -f -- "$link"
     fi
   done
 
   if [[ "$PURGE" -eq 1 ]]; then
-    CUSTOM_DATA_DIR="${PI_HUD_DIR:-${PI_HUB_DIR:-}}"
-    if [[ -n "$CUSTOM_DATA_DIR" ]]; then
-      DATA_DIRS_TO_PURGE=("$CUSTOM_DATA_DIR")
-    fi
-    for dir in "${DATA_DIRS_TO_PURGE[@]}"; do
-      rm -f -- "$dir/config.json" "$dir/quota-cache.json"
-      rmdir -- "$dir" 2>/dev/null || true
-    done
-    echo "🗑️  Purged pi-hud configuration and cache files."
+    echo "Node.js >= 22.18.0 and the pi-hud CLI are required to verify and purge configuration, cache, and checkout files." >&2
   fi
   echo "✅ pi-hud extension symlinks removed."
-fi
-
-if [[ "$PURGE" -eq 1 && -f "$INSTALL_DIR/bin/pi-hud.mjs" && -f "$INSTALL_DIR/package.json" ]]; then
-  if [[ -L "$INSTALL_DIR" ]]; then
-    rm -f -- "$INSTALL_DIR"
-    echo "🗑️  Removed $INSTALL_DIR"
-  elif [[ -d "$INSTALL_DIR" ]]; then
-    rm -rf -- "$INSTALL_DIR"
-    echo "🗑️  Removed $INSTALL_DIR"
-  fi
 fi

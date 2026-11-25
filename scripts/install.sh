@@ -80,6 +80,7 @@ elif [[ -e "$INSTALL_DIR" || -L "$INSTALL_DIR" ]]; then
 else
   echo "⬇️  Cloning pi-hud to $INSTALL_DIR..."
   git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
+  printf 'pi-hud\n' > "$INSTALL_DIR/.git/pi-hud-managed"
 fi
 
 if [[ $# -gt 0 ]]; then
