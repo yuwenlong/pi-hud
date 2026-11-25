@@ -25,14 +25,18 @@ if (
   process.exit(1);
 }
 
+// npm packs the compiled config modules and leaves the source tsconfig out.
+const [configDir, configExt] = fs.existsSync(new URL("../tsconfig.json", import.meta.url))
+  ? ["../src/config", "ts"]
+  : ["../dist/config", "js"];
 const [
   { createDefaultConfig },
   { applyPreset, CONFIG_PRESETS },
   { loadHudConfig, resolveHudPaths, saveHudConfig },
 ] = await Promise.all([
-  import("../src/config/defaults.ts"),
-  import("../src/config/presets.ts"),
-  import("../src/config/reader.ts"),
+  import(`${configDir}/defaults.${configExt}`),
+  import(`${configDir}/presets.${configExt}`),
+  import(`${configDir}/reader.${configExt}`),
 ]);
 
 const __filename = fileURLToPath(import.meta.url);

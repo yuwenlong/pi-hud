@@ -8,6 +8,9 @@ import piHudExtension, {
   handleHudCommand,
   HudSessionAdapter,
   HudUIController,
+  loadHudConfig,
+  resolveHudPaths,
+  saveHudConfig,
   type HudCommandContext,
   type HudComponent,
   type HudExtensionAPI,
@@ -84,6 +87,47 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
       fn?.();
     }
   });
+
+  it('exports piHubExtension and piHudExtension as aliases of the default extension', async () => {
+    const entry = await import('../index.ts');
+    assert.equal(entry.piHubExtension, entry.default);
+    assert.equal(entry.piHudExtension, entry.default);
+  });
+
+  for (const [command, quotaStyle] of [
+    ['minimal', 'minimal'],
+    ['quota table', 'table'],
+    ['quota active', 'active'],
+    ['quota compact', 'compact'],
+  ]) {
+    it(`persists /hud ${command} without copying legacy project overrides`, async () => {
+      const temp = createTempEnv();
+      cleanups.push(temp.cleanup);
+      const env = { HOME: temp.tmpDir, PI_HUD_HOST: 'pi' };
+      const cwd = path.join(temp.tmpDir, 'project');
+      fs.mkdirSync(cwd);
+      fs.writeFileSync(path.join(cwd, '.pi-hub.json'), JSON.stringify({
+        language: 'zh-Hant',
+        display: { customLine: 'project line', quotaStyle: 'minimal' },
+      }));
+
+      const paths = resolveHudPaths('pi', env);
+      saveHudConfig(paths, { language: 'en', display: { customLine: 'global line' } });
+      const adapter = new HudSessionAdapter({ cwd, env });
+      const uiController = new HudUIController(adapter);
+      cleanups.push(() => uiController.dispose());
+
+      await handleHudCommand(command, { cwd }, adapter, uiController);
+
+      const globalConfig = loadHudConfig(paths);
+      assert.equal(globalConfig.language, 'en');
+      assert.equal(globalConfig.display.customLine, 'global line');
+      assert.equal(globalConfig.display.quotaStyle, quotaStyle);
+      assert.equal(adapter.config.language, 'zh-Hant');
+      assert.equal(adapter.config.display.customLine, 'project line');
+      assert.equal(adapter.config.display.quotaStyle, 'minimal');
+    });
+  }
 
   it('1. pi host mount mode (setFooter): mounts footer, passes external extensionStatuses, filters self', () => {
     const temp = createTempEnv();
