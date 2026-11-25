@@ -320,7 +320,7 @@ export function renderExtensionStatusesLine(f: HudRenderFrame): string | null {
   }
   const colors = f.config.colors;
   const filtered = f.metrics.extensionStatuses.filter(
-    (entry) => entry.key !== 'pi-hub' && entry.text && entry.text.trim().length > 0
+    (entry) => entry.key !== 'pi-hud' && entry.text && entry.text.trim().length > 0
   );
   if (filtered.length === 0) {
     return null;

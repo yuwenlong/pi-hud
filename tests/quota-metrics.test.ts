@@ -354,7 +354,7 @@ describe('quota/providers, quota/omp-bridge & quota/engine', () => {
     assert.equal(newCycleMerged?.remainingPercent, 100);
 
     // Verify QuotaEngine disk cache contains zero secret tokens
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-quota-test-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-quota-test-'));
     try {
       const cacheFile = path.join(tmpDir, 'quota-cache.json');
       const secretKey = 'sk-super-secret-kimi-key-99999';
@@ -391,7 +391,7 @@ describe('quota/providers, quota/omp-bridge & quota/engine', () => {
   });
 
   it('consumes async Promise<UsageReport[]> and handles Promise.reject safely in QuotaEngine, plus respects disabledProviders and models.json/env discovery', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-async-omp-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-async-omp-'));
     try {
       const cacheFile = path.join(tmpDir, 'quota-cache.json');
       const updatedSnapshots: string[] = [];
@@ -604,12 +604,12 @@ describe('metrics/collector & vcs/git & vcs/jj', () => {
 
   it('parses git porcelain v2, normalizes remote URL, and parses jj template output', () => {
     assert.equal(
-      normalizeGitRemoteUrl('git@github.com:yuwenlong/pi-hub.git'),
-      'https://github.com/yuwenlong/pi-hub'
+      normalizeGitRemoteUrl('git@github.com:yuwenlong/pi-hud.git'),
+      'https://github.com/yuwenlong/pi-hud'
     );
     assert.equal(
-      normalizeGitRemoteUrl('ssh://git@github.com/yuwenlong/pi-hub.git'),
-      'https://github.com/yuwenlong/pi-hub'
+      normalizeGitRemoteUrl('ssh://git@github.com/yuwenlong/pi-hud.git'),
+      'https://github.com/yuwenlong/pi-hud'
     );
 
     const porcelain = [
@@ -623,7 +623,7 @@ describe('metrics/collector & vcs/git & vcs/jj', () => {
 
     const gitSnap = parseGitPorcelainV2(
       porcelain,
-      'https://github.com/yuwenlong/pi-hub',
+      'https://github.com/yuwenlong/pi-hud',
       false,
       1000
     );
@@ -951,7 +951,7 @@ describe('regression: Batch A quota/metrics fixes', () => {
   });
 
   it('enforces QuotaEngine throttling, in-flight reuse, auth/models cache, alias disabling, and excludes GITHUB_TOKEN from Copilot', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-engine-reg-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-engine-reg-'));
     try {
       const cacheFile = path.join(tmpDir, 'quota-cache.json');
       let reportCallCount = 0;
@@ -1242,7 +1242,7 @@ describe('regression: model quota matching & provider alias dedup', () => {
   });
 
   it('dedups kimi-coding (auth.json) and KIMI_API_KEY (env) into a single discovered provider', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-alias-dedup-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-alias-dedup-'));
     try {
       fs.writeFileSync(
         path.join(tmpDir, 'auth.json'),
@@ -1347,7 +1347,7 @@ describe('regression: model quota matching & provider alias dedup', () => {
   });
 
   it('prefers ok omp-native snapshot over cached unconfigured canonical key when owners is empty', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-omp-priority-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-omp-priority-'));
     try {
       const cacheFile = path.join(tmpDir, 'quota-cache.json');
       const reportsPayload = [
@@ -1593,7 +1593,7 @@ describe('regression: moonshot open-platform vs kimi-coding', () => {
   });
 
   it('preserves disabledQuotaProviders moonshot alias filtering and avoids MOONSHOT_API_KEY discovery in QuotaEngine', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-moonshot-engine-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-moonshot-engine-'));
     try {
       let fetchCalled = false;
       const failIfCalledFetch: typeof globalThis.fetch = async () => {

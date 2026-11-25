@@ -1,17 +1,19 @@
 #Requires -Version 5.1
 $ErrorActionPreference = "Stop"
 
-$InstallDir = if ($env:PI_HUB_INSTALL_DIR -and $env:PI_HUB_INSTALL_DIR.Trim()) {
+$InstallDir = if ($env:PI_HUD_INSTALL_DIR -and $env:PI_HUD_INSTALL_DIR.Trim()) {
+    $env:PI_HUD_INSTALL_DIR.Trim()
+} elseif ($env:PI_HUB_INSTALL_DIR -and $env:PI_HUB_INSTALL_DIR.Trim()) {
     $env:PI_HUB_INSTALL_DIR.Trim()
 } else {
-    Join-Path $HOME ".pi-hub"
+    Join-Path $HOME ".pi-hud"
 }
 
 $CliBin = $null
-if ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "bin\pi-hub.mjs"))) {
-    $CliBin = Join-Path $PSScriptRoot "bin\pi-hub.mjs"
-} elseif (Test-Path -LiteralPath (Join-Path $InstallDir "bin\pi-hub.mjs")) {
-    $CliBin = Join-Path $InstallDir "bin\pi-hub.mjs"
+if ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "bin\pi-hud.mjs"))) {
+    $CliBin = Join-Path $PSScriptRoot "bin\pi-hud.mjs"
+} elseif (Test-Path -LiteralPath (Join-Path $InstallDir "bin\pi-hud.mjs")) {
+    $CliBin = Join-Path $InstallDir "bin\pi-hud.mjs"
 }
 
 $Purge = ($args -contains "--purge")
@@ -80,17 +82,17 @@ if ($UseNodeCli) {
     $Links = @()
     $DataDirs = @()
     if ($RemovePi) {
-        $Links += (Join-Path $PiAgentDir "extensions\pi-hub")
-        $DataDirs += (Join-Path $PiAgentDir "pi-hub")
+        $Links += (Join-Path $PiAgentDir "extensions\pi-hud")
+        $DataDirs += (Join-Path $PiAgentDir "pi-hud")
     }
     if ($RemoveOmp) {
-        $Links += (Join-Path $OmpAgentDir "extensions\pi-hub")
-        $DataDirs += (Join-Path $OmpAgentDir "pi-hub")
+        $Links += (Join-Path $OmpAgentDir "extensions\pi-hud")
+        $DataDirs += (Join-Path $OmpAgentDir "pi-hud")
     }
 
     foreach ($Link in $Links) {
         $Item = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
-        if ($null -ne $Item) {
+        if ($null -ne $Item -and (Test-Path -LiteralPath (Join-Path $Link "bin\pi-hud.mjs") -PathType Leaf)) {
             $IsReparse = (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
             if ($IsReparse) {
                 if ($Item.PSIsContainer -or (($Item.Attributes -band [System.IO.FileAttributes]::Directory) -ne 0)) {
@@ -98,37 +100,37 @@ if ($UseNodeCli) {
                 } else {
                     $Item.Delete()
                 }
-            } elseif ($Item.PSIsContainer) {
-                [System.IO.Directory]::Delete($Link, $true)
-            } else {
-                $Item.Delete()
+                Write-Host "Removed $Link"
             }
-            Write-Host "Removed $Link"
         }
     }
 
     if ($Purge) {
-        if ($env:PI_HUB_DIR -and $env:PI_HUB_DIR.Trim()) {
-            $DataDirs += $env:PI_HUB_DIR.Trim()
+        if ($env:PI_HUD_DIR -and $env:PI_HUD_DIR.Trim()) {
+            $DataDirs = @($env:PI_HUD_DIR.Trim())
+        } elseif ($env:PI_HUB_DIR -and $env:PI_HUB_DIR.Trim()) {
+            $DataDirs = @($env:PI_HUB_DIR.Trim())
         }
         foreach ($DataDir in ($DataDirs | Select-Object -Unique)) {
             $DataItem = Get-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
-            if ($null -ne $DataItem) {
-                $DataIsReparse = (($DataItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
-                if ($DataIsReparse -and $DataItem.PSIsContainer) {
-                    [System.IO.Directory]::Delete($DataDir, $false)
-                } elseif ($DataIsReparse) {
-                    $DataItem.Delete()
-                } else {
-                    Remove-Item -LiteralPath $DataDir -Recurse -Force
+            if ($null -ne $DataItem -and $DataItem.PSIsContainer) {
+                foreach ($Name in @("config.json", "quota-cache.json")) {
+                    $File = Join-Path $DataDir $Name
+                    if (Test-Path -LiteralPath $File -PathType Leaf) {
+                        Remove-Item -LiteralPath $File -Force
+                    }
                 }
-                Write-Host "Purged $DataDir"
+                $DataIsReparse = (($DataItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+                if (-not $DataIsReparse -and $null -eq (Get-ChildItem -LiteralPath $DataDir -Force | Select-Object -First 1)) {
+                    [System.IO.Directory]::Delete($DataDir, $false)
+                }
+                Write-Host "Purged config and cache files from $DataDir"
             }
         }
     }
 }
 
-if ($Purge) {
+if ($Purge -and (Test-Path -LiteralPath (Join-Path $InstallDir "bin\pi-hud.mjs") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $InstallDir "package.json") -PathType Leaf)) {
     $InstallItem = Get-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
     if ($null -ne $InstallItem) {
         $InstallIsReparse = (($InstallItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)

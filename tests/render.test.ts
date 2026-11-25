@@ -60,7 +60,7 @@ function makeBaseFrame(overrides?: Partial<HudRenderFrame>): HudRenderFrame {
       effortLevel: 'xhigh',
     },
     project: {
-      cwd: '/workspace/pi-hub',
+      cwd: '/workspace/pi-hud',
       sessionName: 'feat-hud',
       durationMs: 125_000,
     },
@@ -74,7 +74,7 @@ function makeBaseFrame(overrides?: Partial<HudRenderFrame>): HudRenderFrame {
       added: 1,
       deleted: 0,
       untracked: 1,
-      remoteUrl: 'https://github.com/example/pi-hub.git',
+      remoteUrl: 'https://github.com/example/pi-hud.git',
     },
     jj: null,
     context: {
@@ -164,7 +164,7 @@ function makeBaseFrame(overrides?: Partial<HudRenderFrame>): HudRenderFrame {
       },
       activeSkills: ['hud', 'hud-config'],
       extensionStatuses: [
-        { key: 'pi-hub', text: 'internal-should-be-filtered' },
+        { key: 'pi-hud', text: 'internal-should-be-filtered' },
         { key: 'rtk', text: 'active' },
         { key: 'mcp', text: '6 connected' },
         { key: 'plan-guard', text: 'ready' },
@@ -420,13 +420,13 @@ describe('src/render/**', () => {
     }
   });
 
-  it('renderExtensionStatusesLine forwards external extension statuses and filters out pi-hub', () => {
+  it('renderExtensionStatusesLine forwards external extension statuses and filters out pi-hud', () => {
     const f = makeBaseFrame();
     const extLine = stripAnsi(renderExtensionStatusesLine(f) ?? '');
     assert.match(extLine, /rtk: active/);
     assert.match(extLine, /mcp: 6 connected/);
     assert.match(extLine, /plan-guard: ready/);
-    assert.doesNotMatch(extLine, /pi-hub/);
+    assert.doesNotMatch(extLine, /pi-hud/);
   });
 
   it('renderHud enforces strict maxWidth / terminal width truncation and renderOmpStatusSummary produces compact output', () => {
@@ -504,29 +504,29 @@ describe('src/render/**', () => {
     const tokenFrame = makeBaseFrame();
     tokenFrame.git = {
       ...tokenFrame.git!,
-      remoteUrl: 'https://ghp_secretToken123@github.com/org/pi-hub.git',
+      remoteUrl: 'https://ghp_secretToken123@github.com/org/pi-hud.git',
     };
     const tokenProject = renderProjectPart(tokenFrame) ?? '';
     assert.equal(tokenProject.includes('ghp_secretToken123'), false);
-    assert.ok(tokenProject.includes('\x1b]8;;https://github.com/org/pi-hub\x07'));
+    assert.ok(tokenProject.includes('\x1b]8;;https://github.com/org/pi-hud\x07'));
 
     const userPassFrame = makeBaseFrame();
     userPassFrame.git = {
       ...userPassFrame.git!,
-      remoteUrl: 'https://alice:s3cr3t@github.com/org/pi-hub.git',
+      remoteUrl: 'https://alice:s3cr3t@github.com/org/pi-hud.git',
     };
     const userPassProject = renderProjectPart(userPassFrame) ?? '';
     assert.equal(userPassProject.includes('alice:s3cr3t'), false);
-    assert.ok(userPassProject.includes('\x1b]8;;https://github.com/org/pi-hub\x07'));
+    assert.ok(userPassProject.includes('\x1b]8;;https://github.com/org/pi-hud\x07'));
 
     const sshFrame = makeBaseFrame();
     sshFrame.git = {
       ...sshFrame.git!,
-      remoteUrl: 'ssh://git@github.com:2222/org/pi-hub.git',
+      remoteUrl: 'ssh://git@github.com:2222/org/pi-hud.git',
     };
     const sshProject = renderProjectPart(sshFrame) ?? '';
     assert.equal(sshProject.includes('ssh://'), false);
-    assert.ok(sshProject.includes('\x1b]8;;https://github.com/org/pi-hub\x07'));
+    assert.ok(sshProject.includes('\x1b]8;;https://github.com/org/pi-hud\x07'));
   });
 
   it('handles loading/unavailable/403/auth keywords accurately, avoids false positive on Invalid parameter, truncates CJK errors by width, and filters unknown provider', () => {
@@ -1309,7 +1309,7 @@ describe('src/render/**', () => {
     });
 
     it('HudUIController.tick re-renders once per minute when idle and immediately refreshes quota when window expires', () => {
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-ui-tick-'));
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-ui-tick-'));
       try {
         const t0 = Date.now();
         const adapter = new HudSessionAdapter({
@@ -1420,7 +1420,7 @@ describe('src/render/**', () => {
       assert.equal(mergedWin?.remainingPercent, 100);
 
       // QuotaEngine background refresh bypasses 300s TTL as soon as window expires (after 2s min debounce)
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-quota-expiry-'));
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-quota-expiry-'));
       try {
         fs.writeFileSync(
           path.join(tmpDir, 'auth.json'),
@@ -1488,7 +1488,7 @@ describe('src/render/**', () => {
       }
 
       // When an expired window triggers a refresh that fails (HTTP 500), error exponential backoff (30s) must be respected
-      const backoffDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-quota-backoff-'));
+      const backoffDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-quota-backoff-'));
       try {
         fs.writeFileSync(
           path.join(backoffDir, 'auth.json'),
@@ -1701,7 +1701,7 @@ describe('src/render/**', () => {
     });
 
     it('never pollutes todos when isError is true and updates active tool args on tool_execution_start after tool_call', () => {
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-err-guard-'));
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-err-guard-'));
       try {
         const handlers = new Map<string, Array<(ev: any, ctx: any) => any>>();
         const api: HudExtensionAPI = {
@@ -1832,7 +1832,7 @@ describe('src/render/**', () => {
       });
 
       // 2. Real disk file write + edit on ai-tasks/todo.md and in-memory fallback
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-md-todo-'));
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-md-todo-'));
       try {
         const collector = new MetricsCollector();
         collector.setCwd(tmpDir);
@@ -1915,7 +1915,7 @@ describe('src/render/**', () => {
     });
 
     it('reconstructs from sessionManager.getBranch(), respects reset_boundary, skips failed toolResult, and handles user_todo_edit', () => {
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-branch-'));
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-branch-'));
       try {
         const handlers = new Map<string, Array<(ev: any, ctx: any) => any>>();
         const api: HudExtensionAPI = {
@@ -2070,7 +2070,7 @@ describe('src/render/**', () => {
     });
 
     it('merges anonymous omp before_subagent_spawn metadata into real task toolCallId and leaves zero ghost sub-agents after tool_execution_end', () => {
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-subagent-'));
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-subagent-'));
       try {
         const handlers = new Map<string, Array<(ev: any, ctx: any) => any>>();
         const api: HudExtensionAPI = {

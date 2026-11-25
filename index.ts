@@ -68,9 +68,9 @@ import { GitProbe, normalizeGitRemoteUrl, parseGitPorcelainV2 } from './src/vcs/
 import { findJjRoot, JjProbe, parseJjTemplateOutput } from './src/vcs/jj.ts';
 
 /**
- * pi-hub 统一主入口：原生同时兼容 @earendil-works/pi-coding-agent (pi) 与 Oh My Pi (omp)
+ * pi-hud 统一主入口：原生同时兼容 @earendil-works/pi-coding-agent (pi) 与 Oh My Pi (omp)
  */
-export default function piHubExtension(api: HudExtensionAPI): void {
+export default function piHudExtension(api: HudExtensionAPI): void {
   const adapter = new HudSessionAdapter({ api });
   const uiController = new HudUIController(adapter);
 
@@ -117,7 +117,7 @@ export {
   parseGitPorcelainV2,
   parseJjTemplateOutput,
   parseProcMeminfo,
-  piHubExtension,
+  piHudExtension,
   QUOTA_ADAPTERS,
   QuotaEngine,
   registerHudCommand,

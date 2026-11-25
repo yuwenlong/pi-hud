@@ -22,7 +22,7 @@ export function detectHostKind(
   ctx?: HudExtensionContext,
   env: NodeJS.ProcessEnv = process.env
 ): HostKind {
-  const override = env.PI_HUB_HOST?.trim().toLowerCase();
+  const override = (env.PI_HUD_HOST?.trim() || env.PI_HUB_HOST?.trim())?.toLowerCase();
   if (override === 'pi' || override === 'omp') {
     return override;
   }

@@ -352,7 +352,7 @@ export class QuotaEngine {
       process.env.PI_CODING_AGENT_DIR ??
       path.join(os.homedir(), '.pi', 'agent');
     this.cacheFilePath =
-      options.cacheFilePath ?? path.join(this.agentDir, 'pi-hub-quota-cache.json');
+      options.cacheFilePath ?? path.join(this.agentDir, 'pi-hud-quota-cache.json');
     this.ttlMs = options.ttlMs ?? 30_000;
     this.debounceMs = options.debounceMs ?? 10_000;
     this.timeoutMs = options.timeoutMs ?? 8_000;

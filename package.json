@@ -1,11 +1,11 @@
 {
-  "name": "pi-hub",
-  "version": "0.1.1",
+  "name": "pi-hud",
+  "version": "0.1.2",
   "description": "Real-time multi-model HUD statusline and quota monitor for pi coding agent and Oh My Pi (omp)",
   "type": "module",
   "main": "index.ts",
   "bin": {
-    "pi-hub": "./bin/pi-hub.mjs"
+    "pi-hud": "./bin/pi-hud.mjs"
   },
   "files": [
     "index.ts",
@@ -38,9 +38,9 @@
   "scripts": {
     "typecheck": "tsc -p .",
     "test": "node --test tests/*.test.ts",
-    "doctor": "node ./bin/pi-hub.mjs doctor",
-    "config": "node ./bin/pi-hub.mjs config",
-    "install:local": "node ./bin/pi-hub.mjs install"
+    "doctor": "node ./bin/pi-hud.mjs doctor",
+    "config": "node ./bin/pi-hud.mjs config",
+    "install:local": "node ./bin/pi-hud.mjs install"
   },
   "keywords": [
     "pi",

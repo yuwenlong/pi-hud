@@ -412,13 +412,13 @@ export class HudSessionAdapter {
     const rawExtStatuses = footerData?.getExtensionStatuses?.();
     if (rawExtStatuses instanceof Map) {
       for (const [k, v] of rawExtStatuses.entries()) {
-        if (k !== 'pi-hub' && k !== 'pi-hub-hud' && typeof v === 'string' && v.trim()) {
+        if (k !== 'pi-hud' && k !== 'pi-hud-hud' && typeof v === 'string' && v.trim()) {
           extStatusList.push({ key: k, text: v.trim() });
         }
       }
     } else if (rawExtStatuses && typeof rawExtStatuses === 'object') {
       for (const [k, v] of Object.entries(rawExtStatuses as unknown as Record<string, unknown>)) {
-        if (k !== 'pi-hub' && k !== 'pi-hub-hud' && typeof v === 'string' && v.trim()) {
+        if (k !== 'pi-hud' && k !== 'pi-hud-hud' && typeof v === 'string' && v.trim()) {
           extStatusList.push({ key: k, text: v.trim() });
         }
       }

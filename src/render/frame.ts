@@ -154,7 +154,7 @@ export function resolveUnicodeSupport(mode: 'auto' | boolean): boolean {
   if (typeof mode === 'boolean') {
     return mode;
   }
-  if (process.env.PI_HUB_ASCII === '1') {
+  if ((process.env.PI_HUD_ASCII ?? process.env.PI_HUB_ASCII) === '1') {
     return false;
   }
   const locale = (

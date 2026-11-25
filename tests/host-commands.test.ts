@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import piHubExtension, {
+import piHudExtension, {
   getHudArgumentCompletions,
   handleHudCommand,
   HudSessionAdapter,
@@ -24,7 +24,7 @@ interface TempEnv {
 }
 
 function createTempEnv(): TempEnv {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-host-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-host-test-'));
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PI_CODING_AGENT_DIR: tmpDir,
@@ -142,7 +142,7 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
       getExtensionStatuses: () =>
         new Map<string, string>([
           ['rtk', 'rtk: active'],
-          ['pi-hub', 'self-should-be-filtered'],
+          ['pi-hud', 'self-should-be-filtered'],
         ]),
       onBranchChange: () => {
         return () => {
@@ -181,7 +181,7 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
     );
     assert.ok(
       !extStatusesStr.includes('self-should-be-filtered'),
-      `Expected 'pi-hub' self status to be filtered out, got: ${extStatusesStr}`
+      `Expected 'pi-hud' self status to be filtered out, got: ${extStatusesStr}`
     );
 
     component.dispose?.();
@@ -252,14 +252,14 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
     assert.equal(adapter.hostKind, 'omp');
     assert.equal(uiController.getEffectivePlacement(), 'widget');
     assert.ok(capturedWidget, 'Expected setWidget to be called on omp');
-    assert.equal(capturedWidget!.key, 'pi-hub-hud');
+    assert.equal(capturedWidget!.key, 'pi-hud-hud');
     assert.equal(typeof capturedWidget!.content, 'function');
     assert.equal(capturedWidget!.options?.placement, 'belowEditor');
 
-    const ompStatusText = statusMap.get('pi-hub');
+    const ompStatusText = statusMap.get('pi-hud');
     assert.ok(
       typeof ompStatusText === 'string' && ompStatusText.length > 0,
-      `Expected setStatus('pi-hub', summary) to be called with non-empty summary`
+      `Expected setStatus('pi-hud', summary) to be called with non-empty summary`
     );
 
     const widgetFactory = capturedWidget!.content as (
@@ -478,10 +478,10 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
     cleanups.push(temp.cleanup);
 
     const rig = createMockApi();
-    piHubExtension(rig.api);
+    piHudExtension(rig.api);
 
     const hudCmd = rig.commands.get('hud');
-    assert.ok(hudCmd, 'Expected /hud command to be registered by piHubExtension');
+    assert.ok(hudCmd, 'Expected /hud command to be registered by piHudExtension');
 
     // Verify argument completions
     const allCompletions = getHudArgumentCompletions('');
@@ -568,8 +568,8 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
       'Expected setFooter(undefined) to be called when hot-swapping from footer to widget'
     );
     assert.ok(
-      widgetCalls.some((w) => w.key === 'pi-hub-hud' && typeof w.content === 'function'),
-      'Expected setWidget("pi-hub-hud", factory) to be called after switching to widget placement'
+      widgetCalls.some((w) => w.key === 'pi-hud-hud' && typeof w.content === 'function'),
+      'Expected setWidget("pi-hud-hud", factory) to be called after switching to widget placement'
     );
 
     // /hud lang zh-Hans
@@ -585,10 +585,10 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
 
     // /hud doctor & /hud help
     await handleHudCommand('doctor', cmdCtx, adapter, uiController);
-    assert.ok(notifications.at(-1)?.includes('[pi-hub doctor]'));
+    assert.ok(notifications.at(-1)?.includes('[pi-hud doctor]'));
 
     await handleHudCommand('help', cmdCtx, adapter, uiController);
-    assert.ok(notifications.at(-1)?.includes('[pi-hub /hud commands]'));
+    assert.ok(notifications.at(-1)?.includes('[pi-hud /hud commands]'));
   });
 
   it('5. omp render(width) prevents setModelRegistry/reports infinite loop and avoids duplicate buildRenderFrame per requestRender', async () => {
@@ -781,7 +781,7 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
 
     const caps = detectCapabilities(undefined, piEnvNoFooterCtx, {
       ...temp.env,
-      PI_HUB_HOST: 'pi',
+      PI_HUD_HOST: 'pi',
     });
     assert.equal(caps.hostKind, 'pi');
     assert.equal(caps.supportsSetFooter, false);
@@ -790,7 +790,7 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
     const adapter = new HudSessionAdapter({
       api: rig.api,
       cwd: temp.tmpDir,
-      env: { ...temp.env, PI_HUB_HOST: 'pi' },
+      env: { ...temp.env, PI_HUD_HOST: 'pi' },
     });
     const uiController = new HudUIController(adapter);
     cleanups.push(() => uiController.dispose());
@@ -816,8 +816,8 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
     const temp = createTempEnv();
     cleanups.push(temp.cleanup);
 
-    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-proj-'));
-    const sharedExtTarget = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-shared-ext-'));
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-proj-'));
+    const sharedExtTarget = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-shared-ext-'));
     cleanups.push(() => {
       fs.rmSync(projectDir, { recursive: true, force: true });
       fs.rmSync(sharedExtTarget, { recursive: true, force: true });
@@ -937,16 +937,16 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
     assert.equal(adapter.metrics.getSnapshot().sessionTokens.turns, 2050);
   });
 
-  it('10. updateConfig preserves .pi-hub.json override and /hud doctor includes real inputScope without secrets', async () => {
+  it('10. updateConfig preserves .pi-hud.json override and /hud doctor includes real inputScope without secrets', async () => {
     const temp = createTempEnv();
     cleanups.push(temp.cleanup);
 
-    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-dotcfg-'));
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-dotcfg-'));
     cleanups.push(() => fs.rmSync(projectDir, { recursive: true, force: true }));
 
     // Project override forces preset='minimal'
     fs.writeFileSync(
-      path.join(projectDir, '.pi-hub.json'),
+      path.join(projectDir, '.pi-hud.json'),
       JSON.stringify({ preset: 'minimal' }),
       'utf8'
     );
@@ -997,7 +997,7 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
 
     await handleHudCommand('doctor', cmdCtx, adapter, uiController);
     const doctorOut = notifications.at(-1) ?? '';
-    assert.ok(doctorOut.includes('[pi-hub doctor]'));
+    assert.ok(doctorOut.includes('[pi-hud doctor]'));
     assert.ok(doctorOut.includes('Input Scope:'));
     assert.ok(doctorOut.includes('exclusive'));
     assert.equal(doctorOut.includes(secretKey), false);

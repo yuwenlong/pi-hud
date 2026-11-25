@@ -41,6 +41,7 @@ export function resolveLanguage(
   }
 
   const localeRaw = (
+    env.PI_HUD_LANG ||
     env.PI_HUB_LANG ||
     env.LC_ALL ||
     env.LC_MESSAGES ||

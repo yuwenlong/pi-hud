@@ -27,9 +27,11 @@ import { formatEffortGlyph, formatResetTime, truncateTwoDecimals } from '../src/
 import { safeHyperlink } from '../src/utils/hyperlinks.ts';
 
 describe('host/detect', () => {
-  it('supports PI_HUB_HOST=pi and PI_HUB_HOST=omp overrides', () => {
-    assert.equal(detectHostKind(undefined, undefined, { PI_HUB_HOST: 'pi' }), 'pi');
+  it('prefers PI_HUD_HOST and falls back to the legacy host override', () => {
+    assert.equal(detectHostKind(undefined, undefined, { PI_HUD_HOST: 'pi' }), 'pi');
+    assert.equal(detectHostKind(undefined, undefined, { PI_HUD_HOST: 'omp' }), 'omp');
     assert.equal(detectHostKind(undefined, undefined, { PI_HUB_HOST: 'omp' }), 'omp');
+    assert.equal(detectHostKind(undefined, undefined, { PI_HUD_HOST: 'pi', PI_HUB_HOST: 'omp' }), 'pi');
   });
 
   it('detects omp and isSubagent === true when ctx.agent = { kind: "sub" }', () => {
@@ -52,7 +54,7 @@ describe('host/detect', () => {
     };
     const cleanEnv: NodeJS.ProcessEnv = {};
     // Ensure argv doesn't accidentally match 'pi' if test runner path has pi
-    const caps = detectCapabilities(undefined, ctx, { ...cleanEnv, PI_HUB_HOST: 'omp' });
+    const caps = detectCapabilities(undefined, ctx, { ...cleanEnv, PI_HUD_HOST: 'omp' });
     assert.equal(caps.hostKind, 'omp');
     assert.equal(caps.supportsSetFooter, false);
 
@@ -82,8 +84,27 @@ describe('host/detect', () => {
 });
 
 describe('config/reader & config/presets', () => {
+  it('loads the old project override until a valid new file is available', () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-project-upgrade-'));
+    try {
+      const customDir = path.join(project, 'legacy-config');
+      const paths = resolveHudPaths('omp', { HOME: project, PI_HUB_DIR: customDir }, project);
+      assert.equal(paths.dataDir, customDir);
+      const newDir = path.join(project, 'new-config');
+      assert.equal(resolveHudPaths('omp', { PI_HUD_DIR: newDir, PI_HUB_DIR: customDir }).dataDir, newDir);
+
+      fs.writeFileSync(path.join(project, '.pi-hub.json'), '{"placement":"widget"}');
+      assert.equal(loadHudConfig(paths).placement, 'widget');
+      assert.equal(saveHudConfig(paths, { language: 'en' }).placement, 'auto');
+      fs.writeFileSync(path.join(project, '.pi-hud.json'), '{"placement":"footer"}');
+      assert.equal(loadHudConfig(paths).placement, 'footer');
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   it('isolates pi and omp paths and supports read-only fallbackConfigFile', () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-test-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-test-'));
     try {
       const env: NodeJS.ProcessEnv = { HOME: tmpRoot };
       const piPaths = resolveHudPaths('pi', env);
@@ -114,7 +135,7 @@ describe('config/reader & config/presets', () => {
   });
 
   it('prevents prototype pollution from malicious JSON keys', () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-test-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-test-'));
     try {
       const paths = resolveHudPaths('pi', { HOME: tmpRoot });
       fs.mkdirSync(paths.dataDir, { recursive: true });
@@ -144,7 +165,7 @@ describe('config/reader & config/presets', () => {
   });
 
   it('writes atomically via saveHudConfig with no .tmp file leftover', () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hub-test-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-test-'));
     try {
       const paths = resolveHudPaths('pi', { HOME: tmpRoot });
       const saved = saveHudConfig(paths, {
@@ -233,7 +254,7 @@ describe('i18n', () => {
     assert.equal(t('label.context'), '上下文');
     assert.equal(t('format.resetsIn', { time: '4h' }), '4h後');
 
-    assert.equal(interpolate('Hello {name}!', { name: 'pi-hub' }), 'Hello pi-hub!');
+    assert.equal(interpolate('Hello {name}!', { name: 'pi-hud' }), 'Hello pi-hud!');
     setLanguage('en');
   });
 });
@@ -243,7 +264,7 @@ describe('render/ansi, utils/format, render/colors, utils/hyperlinks', () => {
     const colored = '\x1b[32mHello\x1b[0m';
     assert.equal(visibleWidth(colored), 5);
 
-    const oscLink = safeHyperlink('https://github.com/yuwenlong/pi-hub', 'pi-hub', true);
+    const oscLink = safeHyperlink('https://github.com/yuwenlong/pi-hud', 'pi-hud', true);
     assert.equal(visibleWidth(oscLink), 6);
 
     const cjk = '上下文';

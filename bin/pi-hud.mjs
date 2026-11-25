@@ -6,7 +6,7 @@ import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 const MIN_NODE_MAJOR = 22;
 const MIN_NODE_MINOR = 18;
 
@@ -20,7 +20,7 @@ if (
     (Number.isNaN(nodeMinor) || nodeMinor < MIN_NODE_MINOR))
 ) {
   console.error(
-    `❌ Error: pi-hub requires Node.js >= ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0 (native TypeScript type stripping), current version is v${process.versions.node}.`
+    `❌ Error: pi-hud requires Node.js >= ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0 (native TypeScript type stripping), current version is v${process.versions.node}.`
   );
   process.exit(1);
 }
@@ -50,6 +50,7 @@ const BOOLEAN_LONG_FLAGS = new Set([
   "force",
 ]);
 const VALID_TARGETS = new Set(["auto", "pi", "omp", "both"]);
+const HUD_PACKAGE_NAMES = ["pi-hud", "pi-hub"];
 
 function resolveTargetPaths(env = process.env) {
   const homeDir =
@@ -58,31 +59,18 @@ function resolveTargetPaths(env = process.env) {
     os.homedir();
   const piPaths = resolveHudPaths("pi", env);
   const ompPaths = resolveHudPaths("omp", env);
-  const piAgentDir =
-    env.PI_CODING_AGENT_DIR && env.PI_CODING_AGENT_DIR.trim()
-      ? path.resolve(env.PI_CODING_AGENT_DIR.trim())
-      : piPaths.agentDir || path.join(homeDir, ".pi", "agent");
-  const ompAgentDir =
-    env.OMP_AGENT_DIR && env.OMP_AGENT_DIR.trim()
-      ? path.resolve(env.OMP_AGENT_DIR.trim())
-      : env.OMP_HOME && env.OMP_HOME.trim()
-        ? path.join(path.resolve(env.OMP_HOME.trim()), "agent")
-        : ompPaths.agentDir || path.join(homeDir, ".omp", "agent");
-  const ompBaseDir =
-    env.OMP_HOME && env.OMP_HOME.trim()
-      ? path.resolve(env.OMP_HOME.trim())
-      : env.OMP_AGENT_DIR && env.OMP_AGENT_DIR.trim()
-        ? path.dirname(ompAgentDir)
-        : path.join(homeDir, ".omp");
+  const { agentDir: piAgentDir } = piPaths;
+  const { agentDir: ompAgentDir } = ompPaths;
+  const ompBaseDir = env.OMP_HOME?.trim() ? path.resolve(env.OMP_HOME.trim()) : path.dirname(ompAgentDir);
 
   return {
+    homeDir,
     pi: {
       name: "pi",
       agentDir: piAgentDir,
       extensionsDir: path.join(piAgentDir, "extensions"),
-      linkPath: path.join(piAgentDir, "extensions", "pi-hub"),
-      dataDir: piPaths.dataDir,
-      configPath: piPaths.configFile,
+      linkPath: path.join(piAgentDir, "extensions", "pi-hud"),
+      paths: piPaths,
       settingsPath: path.join(piAgentDir, "settings.json"),
       authJsonPath: path.join(piAgentDir, "auth.json"),
       modelsJsonPath: path.join(piAgentDir, "models.json"),
@@ -91,14 +79,16 @@ function resolveTargetPaths(env = process.env) {
       name: "omp",
       agentDir: ompAgentDir,
       extensionsDir: path.join(ompAgentDir, "extensions"),
-      linkPath: path.join(ompAgentDir, "extensions", "pi-hub"),
-      dataDir: ompPaths.dataDir,
-      configPath: ompPaths.configFile,
-      settingsPath: path.join(ompAgentDir, "config.yml"),
+      linkPath: path.join(ompAgentDir, "extensions", "pi-hud"),
+      paths: ompPaths,
       authJsonPath: path.join(ompAgentDir, "auth.json"),
       modelsJsonPath: path.join(ompAgentDir, "models.json"),
       agentDbPath: path.join(ompAgentDir, "agent.db"),
-      pluginsDir: path.join(ompBaseDir, "plugins"),
+      pluginsDirs: new Set([
+        path.join(ompBaseDir, "plugins"),
+        path.join(homeDir, ".omp", "plugins"),
+        path.resolve(".omp", "plugins"),
+      ]),
     },
   };
 }
@@ -231,30 +221,22 @@ function writeJsonAtomic(filePath, data, mode) {
   }
 }
 
-function removeLinkOrDirSafe(linkPath) {
+function isCurrentRepoLink(linkPath) {
   try {
-    const stat = fs.lstatSync(linkPath);
-    if (stat.isSymbolicLink()) {
-      fs.unlinkSync(linkPath);
-      return true;
-    }
-    if (stat.isDirectory()) {
-      fs.rmSync(linkPath, { recursive: true, force: true });
-      return true;
-    }
-    fs.unlinkSync(linkPath);
-    return true;
-  } catch (err) {
-    if (err && err.code === "ENOENT") return false;
-    throw err;
+    return fs.lstatSync(linkPath).isSymbolicLink() && fs.realpathSync(linkPath) === fs.realpathSync(REPO_ROOT);
+  } catch {
+    return false;
   }
 }
 
-function createExtensionSymlink(linkPath, targetDir) {
+function createExtensionSymlink(linkPath) {
+  if (isCurrentRepoLink(linkPath)) return;
   fs.mkdirSync(path.dirname(linkPath), { recursive: true });
-  removeLinkOrDirSafe(linkPath);
-  const symlinkType = IS_WIN ? "junction" : "dir";
-  fs.symlinkSync(targetDir, linkPath, symlinkType);
+  try {
+    fs.symlinkSync(REPO_ROOT, linkPath, IS_WIN ? "junction" : "dir");
+  } catch (err) {
+    if (err?.code !== "EEXIST" || !isCurrentRepoLink(linkPath)) throw err;
+  }
 }
 
 function checkPiTokenStatsInstalled() {
@@ -279,6 +261,76 @@ function checkExtensionExists(target, extName) {
     fs.existsSync(path.join(info.extensionsDir, `${extName}.ts`)) ||
     fs.existsSync(path.join(info.extensionsDir, `${extName}.js`))
   );
+}
+
+function isLocalHudSource(sourcePath) {
+  try {
+    const resolved = fs.realpathSync(sourcePath);
+    const root = /^index\.[jt]s$/.test(path.basename(resolved)) ? path.dirname(resolved) : resolved;
+    const pkg = readJsonSafe(path.join(root, "package.json"));
+    return HUD_PACKAGE_NAMES.includes(pkg?.name) &&
+      [pkg.pi, pkg.omp].some((manifest) =>
+        Array.isArray(manifest?.extensions) && manifest.extensions.includes("./index.ts"));
+  } catch {
+    return false;
+  }
+}
+
+function matchesPiHudSource(entry, settingsPath, homeDir) {
+  const raw = typeof entry === "string" ? entry : entry?.source;
+  const source = typeof raw === "string" ? raw.trim() : "";
+  if (!source) return false;
+  if (/^(?:git:)?(?:(?:https?|ssh|git):\/\/)?(?:git@)?github\.com[/:]yuwenlong\/pi-hu[bd](?:\.git)?\/?(?:@.+)?$/i.test(source)) {
+    return true;
+  }
+  const resolved = /^~[\\/]/.test(source)
+    ? path.resolve(homeDir, source.slice(2))
+    : path.resolve(path.dirname(settingsPath), source);
+  return isLocalHudSource(resolved);
+}
+
+function findOmpPlugin(pluginsDirs) {
+  for (const dir of pluginsDirs) {
+    const manifestPath = path.join(dir, "package.json");
+    const manifest = readJsonSafe(manifestPath);
+    for (const name of HUD_PACKAGE_NAMES) {
+      // OMP needs a present package to load a linked plugin. A lock entry can outlive the link target.
+      for (const candidate of [path.join(dir, name), path.join(dir, "node_modules", name)]) {
+        if (fs.existsSync(candidate)) return candidate;
+      }
+      if ([manifest?.dependencies, manifest?.devDependencies].some((deps) => Object.hasOwn(deps ?? {}, name))) {
+        return manifestPath;
+      }
+    }
+  }
+}
+
+function findInstallConflict(info, homeDir) {
+  const projectDir = path.resolve(info.name === "pi" ? ".pi" : ".omp");
+  for (const dir of new Set([info.extensionsDir, path.join(projectDir, "extensions")])) {
+    for (const entry of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+      const candidate = path.join(dir, entry);
+      if (candidate === info.linkPath && isCurrentRepoLink(candidate)) continue;
+      if (HUD_PACKAGE_NAMES.includes(entry.replace(/\.[jt]s$/, "")) || isLocalHudSource(candidate)) return candidate;
+    }
+  }
+
+  if (info.name === "omp") return findOmpPlugin(info.pluginsDirs);
+
+  for (const settingsPath of [info.settingsPath, path.join(projectDir, "settings.json")]) {
+    const settings = readJsonSafe(settingsPath);
+    const packages = Array.isArray(settings?.packages) ? settings.packages : [];
+    const extensions = Array.isArray(settings?.extensions) ? settings.extensions : [];
+    if ([...packages, ...extensions].some((entry) =>
+      matchesPiHudSource(entry, settingsPath, homeDir) ||
+      /^npm:pi-hu[bd](?:@.+)?$/.test(typeof entry === "string" ? entry : entry?.source))) {
+      return settingsPath;
+    }
+  }
+}
+
+function existingConfigPath(paths) {
+  return [paths.configFile, paths.legacyConfigFile].find((file) => file && fs.existsSync(file));
 }
 
 function runInstall(flags) {
@@ -312,110 +364,67 @@ function runInstall(flags) {
     quotaMode = flags.quota;
   }
 
-  console.log(`pi-hub v${VERSION} installer`);
+  for (const t of targets) {
+    const conflict = findInstallConflict(targetPaths[t], targetPaths.homeDir);
+    if (conflict) {
+      console.error(`❌ Error: [${t}] Existing HUD registration or occupied extension path: ${conflict}`);
+      console.error("Check the path and follow the README upgrade steps before retrying.");
+      process.exit(1);
+    }
+  }
+
+  console.log(`pi-hud v${VERSION} installer`);
   console.log(`Repository root: ${REPO_ROOT}`);
   console.log(`Target engine(s): ${targets.join(", ")}\n`);
 
   for (const t of targets) {
     const info = targetPaths[t];
-    const paths = resolveHudPaths(t);
-    createExtensionSymlink(info.linkPath, REPO_ROOT);
-    console.log(`[${t}] Linked extension: ${info.linkPath} -> ${REPO_ROOT}`);
-
-    fs.mkdirSync(paths.dataDir, { recursive: true });
-    const configExists = fs.existsSync(paths.configFile);
+    const paths = info.paths;
+    const configPath = existingConfigPath(paths);
     const overrides = {};
     if (placement) overrides.placement = placement;
     if (quotaMode) {
       overrides.display = { quotaStyle: quotaMode };
     }
 
-    if (!configExists || Object.keys(overrides).length > 0) {
+    if (!configPath || placement || quotaMode) {
       saveHudConfig(paths, overrides);
       console.log(`[${t}] Initialized config: ${paths.configFile}`);
     } else {
-      console.log(`[${t}] Preserved existing config: ${paths.configFile}`);
+      console.log(`[${t}] Preserved existing config: ${configPath}`);
     }
+
+    createExtensionSymlink(info.linkPath);
+    console.log(`[${t}] Linked extension: ${info.linkPath} -> ${REPO_ROOT}`);
 
     if (t === "pi" && checkPiTokenStatsInstalled()) {
       if (!placement) {
         console.log(
-          `\n⚠️  检测到已安装 @liziy/token-stats。pi-hub 默认使用 footer 模式（可在 pi 中输入 /hud placement widget 切换为与 token-stats 并存的 widget 模式，或在 settings.json 中停用 token-stats）。`
+          `\n⚠️  检测到已安装 @liziy/token-stats。pi-hud 默认使用 footer 模式（可在 pi 中输入 /hud placement widget 切换为与 token-stats 并存的 widget 模式，或在 settings.json 中停用 token-stats）。`
         );
       }
     }
   }
 
   console.log(
-    `\n✅ pi-hub installation complete! Restart pi / omp or run '/hud' in your session.`
+    `\n✅ pi-hud installation complete! Restart pi / omp or run '/hud' in your session.`
   );
 }
 
-function cleanupPiSettingsPackages() {
-  const targetPaths = resolveTargetPaths();
-  const settingsPath = targetPaths.pi.settingsPath;
+function cleanupPiSettingsPackages(settingsPath, homeDir) {
   const settings = readJsonSafe(settingsPath, null);
   if (!settings || !Array.isArray(settings.packages)) return false;
 
   const beforeLen = settings.packages.length;
-  settings.packages = settings.packages.filter((item) => {
-    if (typeof item === "string") {
-      return !item.includes("pi-hub");
-    }
-    if (item && typeof item === "object") {
-      const candidate = item.source ?? item.name;
-      if (typeof candidate === "string" && candidate.includes("pi-hub")) {
-        return false;
-      }
-      if (typeof item.name === "string" && item.name.includes("pi-hub")) {
-        return false;
-      }
-    }
-    return true;
-  });
+  settings.packages = settings.packages.filter((entry) => !matchesPiHudSource(entry, settingsPath, homeDir));
 
   if (settings.packages.length !== beforeLen) {
-    writeJsonAtomic(settingsPath, settings);
+    const stat = fs.lstatSync(settingsPath);
+    if (!stat.isFile()) return false;
+    writeJsonAtomic(settingsPath, settings, stat.mode & 0o777);
     return true;
   }
   return false;
-}
-
-function cleanupOmpPlugins() {
-  const targetPaths = resolveTargetPaths();
-  const pluginsDir = targetPaths.omp.pluginsDir;
-  if (!fs.existsSync(pluginsDir)) return false;
-  let changed = false;
-
-  const pluginLink = path.join(pluginsDir, "pi-hub");
-  if (removeLinkOrDirSafe(pluginLink)) {
-    changed = true;
-  }
-
-  const nmLink = path.join(pluginsDir, "node_modules", "pi-hub");
-  if (removeLinkOrDirSafe(nmLink)) {
-    changed = true;
-  }
-
-  const pkgJsonPath = path.join(pluginsDir, "package.json");
-  const pkgJson = readJsonSafe(pkgJsonPath, null);
-  if (pkgJson && typeof pkgJson === "object") {
-    let pkgModified = false;
-    if (pkgJson.dependencies && "pi-hub" in pkgJson.dependencies) {
-      delete pkgJson.dependencies["pi-hub"];
-      pkgModified = true;
-    }
-    if (pkgJson.devDependencies && "pi-hub" in pkgJson.devDependencies) {
-      delete pkgJson.devDependencies["pi-hub"];
-      pkgModified = true;
-    }
-    if (pkgModified) {
-      writeJsonAtomic(pkgJsonPath, pkgJson);
-      changed = true;
-    }
-  }
-
-  return changed;
 }
 
 function runUninstall(flags) {
@@ -424,30 +433,41 @@ function runUninstall(flags) {
   const targets = resolveTargets(targetArg);
   const purge = Boolean(flags.purge);
 
-  console.log(`pi-hub v${VERSION} uninstaller`);
+  console.log(`pi-hud v${VERSION} uninstaller`);
   for (const t of targets) {
     const info = targetPaths[t];
-    if (removeLinkOrDirSafe(info.linkPath)) {
+    const link = inspectLinkStatus(info.linkPath);
+    if (link.isSymlink && (link.target === REPO_ROOT || isLocalHudSource(info.linkPath))) {
+      fs.unlinkSync(info.linkPath);
       console.log(`[${t}] Removed extension link: ${info.linkPath}`);
+    } else if (link.installed) {
+      console.log(`[${t}] Preserved unmanaged extension path: ${info.linkPath}`);
     } else {
       console.log(`[${t}] Extension link not found: ${info.linkPath}`);
     }
 
-    if (t === "pi" && cleanupPiSettingsPackages()) {
-      console.log(`[pi] Cleaned pi-hub entry from ${info.settingsPath}`);
+    if (t === "pi" && cleanupPiSettingsPackages(info.settingsPath, targetPaths.homeDir)) {
+      console.log(`[pi] Cleaned pi-hud entry from ${info.settingsPath}`);
     }
-    if (t === "omp" && cleanupOmpPlugins()) {
-      console.log(`[omp] Cleaned pi-hub entry from ${info.pluginsDir}`);
+    if (t === "omp") {
+      const plugin = findOmpPlugin(info.pluginsDirs);
+      if (plugin) console.log(`[omp] Remove the separate plugin registration with omp plugin uninstall: ${plugin}`);
     }
 
     if (purge) {
-      if (removeLinkOrDirSafe(info.dataDir)) {
-        console.log(`[${t}] Purged data directory: ${info.dataDir}`);
+      for (const file of [info.paths.configFile, info.paths.quotaCacheFile]) {
+        fs.rmSync(file, { force: true });
       }
+      try {
+        fs.rmdirSync(info.paths.dataDir);
+      } catch (err) {
+        if (!["ENOENT", "ENOTEMPTY", "ENOTDIR", "EEXIST"].includes(err?.code)) throw err;
+      }
+      console.log(`[${t}] Purged config and cache files from ${info.paths.dataDir}`);
     }
   }
 
-  console.log(`\n✅ pi-hub uninstall complete.`);
+  console.log(`\n✅ pi-hud uninstall complete.`);
 }
 
 function inspectCredentialsSafe() {
@@ -621,7 +641,7 @@ function runDoctor(flags) {
         binaryInPath: commandExists("pi"),
         agentDirExists: fs.existsSync(targetPaths.pi.agentDir),
         extensionLink: inspectLinkStatus(targetPaths.pi.linkPath),
-        config: inspectConfigStatus(targetPaths.pi.configPath),
+        config: inspectConfigStatus(existingConfigPath(targetPaths.pi.paths) ?? targetPaths.pi.paths.configFile),
         coexistence: {
           tokenStats: checkPiTokenStatsInstalled(),
           rtk: checkExtensionExists("pi", "rtk"),
@@ -633,7 +653,7 @@ function runDoctor(flags) {
         binaryInPath: commandExists("omp"),
         agentDirExists: fs.existsSync(targetPaths.omp.agentDir),
         extensionLink: inspectLinkStatus(targetPaths.omp.linkPath),
-        config: inspectConfigStatus(targetPaths.omp.configPath),
+        config: inspectConfigStatus(existingConfigPath(targetPaths.omp.paths) ?? targetPaths.omp.paths.configFile),
         coexistence: {
           rtk: checkExtensionExists("omp", "rtk"),
         },
@@ -647,7 +667,7 @@ function runDoctor(flags) {
     return;
   }
 
-  console.log(`pi-hub Doctor (v${VERSION})`);
+  console.log(`pi-hud Doctor (v${VERSION})`);
   console.log(`========================================`);
   console.log(
     `Node.js:      v${report.node.version} ${report.node.supported ? "✅" : `❌ (requires ${report.node.requirement})`}`
@@ -778,7 +798,7 @@ function runConfig(positionals, flags) {
       const paths = resolveHudPaths(t);
       const cfg = loadHudConfig(paths);
       const val = key ? getByDotPath(cfg, key) : cfg;
-      console.log(`[${t}] (${paths.configFile}):`);
+      console.log(`[${t}] (${existingConfigPath(paths) ?? paths.configFile}):`);
       console.log(
         typeof val === "object" ? JSON.stringify(val, null, 2) : String(val)
       );
@@ -790,7 +810,7 @@ function runConfig(positionals, flags) {
     const key = positionals[1];
     const rawVal = positionals[2];
     if (!key || rawVal === undefined) {
-      console.error(`Usage: pi-hub config set <key> <value>`);
+      console.error(`Usage: pi-hud config set <key> <value>`);
       process.exit(1);
     }
     const normalizedKey = normalizeConfigKeyPath(key);
@@ -839,18 +859,18 @@ function runConfig(positionals, flags) {
 }
 
 function printHelp() {
-  console.log(`pi-hub v${VERSION} — Real-time HUD Statusline & Quota Monitor for pi & Oh My Pi (omp)
+  console.log(`pi-hud v${VERSION} — Real-time HUD Statusline & Quota Monitor for pi & Oh My Pi (omp)
 
 Usage:
-  pi-hub <command> [options]
+  pi-hud <command> [options]
 
 Commands:
-  install     Link pi-hub extension and initialize configuration
+  install     Link pi-hud extension and initialize configuration
               Options:
                 --target=auto|pi|omp|both       Target agent engine (default: auto)
                 --placement=auto|footer|widget  HUD placement mode (default: auto)
                 --quota=active|table|compact|minimal  Quota display mode
-  uninstall   Remove pi-hub extension symlinks
+  uninstall   Remove pi-hud extension symlinks
               Options:
                 --target=auto|pi|omp|both       Target agent engine (default: both)
                 --purge                         Also delete config and cache directory
@@ -859,11 +879,11 @@ Commands:
                 --json                          Output diagnostics as JSON
   config      View or modify configuration files
               Subcommands:
-                pi-hub config get [key]
-                pi-hub config set <key> <value>
-                pi-hub config preset <minimal|essential|full>
-                pi-hub config reset
-                pi-hub config path
+                pi-hud config get [key]
+                pi-hud config set <key> <value>
+                pi-hud config preset <minimal|essential|full>
+                pi-hud config reset
+                pi-hud config path
   help        Show this help message
 `);
 }

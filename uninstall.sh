@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-INSTALL_DIR="${PI_HUB_INSTALL_DIR:-$HOME/.pi-hub}"
+INSTALL_DIR="${PI_HUD_INSTALL_DIR:-${PI_HUB_INSTALL_DIR:-$HOME/.pi-hud}}"
 SCRIPT_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
 CLI_BIN=""
-if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/bin/pi-hub.mjs" ]]; then
-  CLI_BIN="$SCRIPT_DIR/bin/pi-hub.mjs"
-elif [[ -f "$INSTALL_DIR/bin/pi-hub.mjs" ]]; then
-  CLI_BIN="$INSTALL_DIR/bin/pi-hub.mjs"
+if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/bin/pi-hud.mjs" ]]; then
+  CLI_BIN="$SCRIPT_DIR/bin/pi-hud.mjs"
+elif [[ -f "$INSTALL_DIR/bin/pi-hud.mjs" ]]; then
+  CLI_BIN="$INSTALL_DIR/bin/pi-hud.mjs"
 fi
 
 PURGE=0
@@ -89,48 +89,44 @@ else
       ;;
   esac
 
-  echo "🧹 Cleaning up pi-hub extension symlinks..."
+  echo "🧹 Cleaning up pi-hud extension symlinks..."
   LINKS_TO_REMOVE=()
   DATA_DIRS_TO_PURGE=()
   if [[ "$REMOVE_PI" -eq 1 ]]; then
-    LINKS_TO_REMOVE+=("$PI_AGENT_DIR/extensions/pi-hub")
-    DATA_DIRS_TO_PURGE+=("$PI_AGENT_DIR/pi-hub")
+    LINKS_TO_REMOVE+=("$PI_AGENT_DIR/extensions/pi-hud")
+    DATA_DIRS_TO_PURGE+=("$PI_AGENT_DIR/pi-hud")
   fi
   if [[ "$REMOVE_OMP" -eq 1 ]]; then
-    LINKS_TO_REMOVE+=("$OMP_AGENT_RESOLVED/extensions/pi-hub")
-    DATA_DIRS_TO_PURGE+=("$OMP_AGENT_RESOLVED/pi-hub")
+    LINKS_TO_REMOVE+=("$OMP_AGENT_RESOLVED/extensions/pi-hud")
+    DATA_DIRS_TO_PURGE+=("$OMP_AGENT_RESOLVED/pi-hud")
   fi
 
   for link in "${LINKS_TO_REMOVE[@]}"; do
-    if [[ -L "$link" ]]; then
-      rm -f "$link"
-    elif [[ -e "$link" ]]; then
-      rm -rf "$link"
+    if [[ -L "$link" && -f "$link/bin/pi-hud.mjs" ]]; then
+      rm -f -- "$link"
     fi
   done
 
   if [[ "$PURGE" -eq 1 ]]; then
-    if [[ -n "${PI_HUB_DIR:-}" ]]; then
-      DATA_DIRS_TO_PURGE+=("${PI_HUB_DIR%/}")
+    CUSTOM_DATA_DIR="${PI_HUD_DIR:-${PI_HUB_DIR:-}}"
+    if [[ -n "$CUSTOM_DATA_DIR" ]]; then
+      DATA_DIRS_TO_PURGE=("$CUSTOM_DATA_DIR")
     fi
     for dir in "${DATA_DIRS_TO_PURGE[@]}"; do
-      if [[ -L "$dir" ]]; then
-        rm -f "$dir"
-      elif [[ -e "$dir" ]]; then
-        rm -rf "$dir"
-      fi
+      rm -f -- "$dir/config.json" "$dir/quota-cache.json"
+      rmdir -- "$dir" 2>/dev/null || true
     done
-    echo "🗑️  Purged pi-hub configuration and cache directories."
+    echo "🗑️  Purged pi-hud configuration and cache files."
   fi
-  echo "✅ pi-hub extension symlinks removed."
+  echo "✅ pi-hud extension symlinks removed."
 fi
 
-if [[ "$PURGE" -eq 1 ]]; then
+if [[ "$PURGE" -eq 1 && -f "$INSTALL_DIR/bin/pi-hud.mjs" && -f "$INSTALL_DIR/package.json" ]]; then
   if [[ -L "$INSTALL_DIR" ]]; then
-    rm -f "$INSTALL_DIR"
+    rm -f -- "$INSTALL_DIR"
     echo "🗑️  Removed $INSTALL_DIR"
   elif [[ -d "$INSTALL_DIR" ]]; then
-    rm -rf "$INSTALL_DIR"
+    rm -rf -- "$INSTALL_DIR"
     echo "🗑️  Removed $INSTALL_DIR"
   fi
 fi

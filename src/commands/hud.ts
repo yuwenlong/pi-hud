@@ -70,7 +70,7 @@ function sendFeedback(
   }
   if (typeof ctx.ui?.setStatus === 'function') {
     const firstLine = message.split('\n')[0] ?? message;
-    ctx.ui.setStatus('pi-hub-cmd', firstLine);
+    ctx.ui.setStatus('pi-hud-cmd', firstLine);
   }
 }
 
@@ -102,7 +102,7 @@ function formatStatusReport(
   const quotaStyle = adapter.config.display?.quotaStyle ?? 'active';
 
   return [
-    `[pi-hub] Host: ${adapter.hostKind} | Mount: ${placementDesc}${adapter.hidden ? ' (hidden)' : ''}`,
+    `[pi-hud] Host: ${adapter.hostKind} | Mount: ${placementDesc}${adapter.hidden ? ' (hidden)' : ''}`,
     `Layout: preset=${adapter.config.preset} | lineLayout=${adapter.config.lineLayout} | quotaStyle=${quotaStyle} | lang=${adapter.config.language}`,
     `Active Model: ${snap.model.provider}/${snap.model.modelId}${snap.model.thinkingLevel ? ` (${snap.model.thinkingLevel})` : ''}`,
     `Active Quota: ${activeQuota.displayName} [${quotaParts.join(', ')}] | Configured Providers: ${allQuotas.length}`,
@@ -126,7 +126,7 @@ function formatDoctorReport(
       : `${snap.activeModelInputScope} (model=${snap.model.modelKey}, no usage turns yet)`;
 
   const lines: string[] = [
-    `[pi-hub doctor]`,
+    `[pi-hud doctor]`,
     `1. Host: ${caps.hostKind} (setFooter=${caps.supportsSetFooter}, setHeader=${caps.supportsSetHeader}, ompUsage=${caps.hasNativeUsageReports})`,
     `2. Effective Mount: ${uiController.getEffectivePlacement()} (configured placement=${adapter.config.placement})`,
     `3. Config Path: ${adapter.paths.configFile}`,
@@ -161,7 +161,7 @@ function formatDoctorReport(
 
 function formatHelpReport(): string {
   return [
-    `[pi-hub /hud commands]`,
+    `[pi-hud /hud commands]`,
     `  /hud [status]                   Show current host, mount, model & quota status`,
     `  /hud minimal|essential|full     Apply HUD preset and persist to config.json`,
     `  /hud compact|expanded           Switch between single-line and multi-line layout`,
@@ -206,7 +206,7 @@ export async function handleHudCommand(
       const next = applyPreset(adapter.config, presetName);
       adapter.updateConfig(next);
       uiController.mount(ctx);
-      sendFeedback(ctx, `[pi-hub] Applied preset: ${presetName}`, 'info');
+      sendFeedback(ctx, `[pi-hud] Applied preset: ${presetName}`, 'info');
       return;
     }
   }
@@ -215,19 +215,19 @@ export async function handleHudCommand(
     const lineLayout = sub as LineLayoutType;
     adapter.updateConfig({ lineLayout });
     uiController.mount(ctx);
-    sendFeedback(ctx, `[pi-hub] Switched lineLayout to: ${lineLayout}`, 'info');
+    sendFeedback(ctx, `[pi-hud] Switched lineLayout to: ${lineLayout}`, 'info');
     return;
   }
 
   if (sub === 'quota') {
     const mode = arg1.toLowerCase();
     if (mode === 'refresh') {
-      sendFeedback(ctx, `[pi-hub] Refreshing provider quotas...`, 'info');
+      sendFeedback(ctx, `[pi-hud] Refreshing provider quotas...`, 'info');
       const refreshed = await adapter.quotaEngine.forceRefresh();
       uiController.requestRender(ctx);
       sendFeedback(
         ctx,
-        `[pi-hub] Refreshed ${refreshed.length} provider quota snapshot(s).`,
+        `[pi-hud] Refreshed ${refreshed.length} provider quota snapshot(s).`,
         'info'
       );
       return;
@@ -243,7 +243,7 @@ export async function handleHudCommand(
       uiController.mount(ctx);
       sendFeedback(
         ctx,
-        `[pi-hub] Quota view switched to multi-provider table.`,
+        `[pi-hud] Quota view switched to multi-provider table.`,
         'info'
       );
       return;
@@ -259,7 +259,7 @@ export async function handleHudCommand(
       uiController.mount(ctx);
       sendFeedback(
         ctx,
-        `[pi-hub] Quota view focused on current active model (active).`,
+        `[pi-hud] Quota view focused on current active model (active).`,
         'info'
       );
       return;
@@ -273,13 +273,13 @@ export async function handleHudCommand(
         },
       });
       uiController.mount(ctx);
-      sendFeedback(ctx, `[pi-hub] Quota style set to: ${mode}`, 'info');
+      sendFeedback(ctx, `[pi-hud] Quota style set to: ${mode}`, 'info');
       return;
     }
 
     sendFeedback(
       ctx,
-      `[pi-hub] Usage: /hud quota active|table|all|compact|minimal|refresh`,
+      `[pi-hud] Usage: /hud quota active|table|all|compact|minimal|refresh`,
       'warning'
     );
     return;
@@ -292,14 +292,14 @@ export async function handleHudCommand(
       uiController.mount(ctx);
       sendFeedback(
         ctx,
-        `[pi-hub] Placement set to: ${mode} (effective: ${uiController.getEffectivePlacement()})`,
+        `[pi-hud] Placement set to: ${mode} (effective: ${uiController.getEffectivePlacement()})`,
         'info'
       );
       return;
     }
     sendFeedback(
       ctx,
-      `[pi-hub] Usage: /hud placement auto|footer|widget`,
+      `[pi-hud] Usage: /hud placement auto|footer|widget`,
       'warning'
     );
     return;
@@ -320,12 +320,12 @@ export async function handleHudCommand(
     if (matched) {
       adapter.updateConfig({ language: matched });
       uiController.mount(ctx);
-      sendFeedback(ctx, `[pi-hub] Language set to: ${matched}`, 'info');
+      sendFeedback(ctx, `[pi-hud] Language set to: ${matched}`, 'info');
       return;
     }
     sendFeedback(
       ctx,
-      `[pi-hub] Usage: /hud lang auto|zh-Hans|zh-Hant|en`,
+      `[pi-hud] Usage: /hud lang auto|zh-Hans|zh-Hant|en`,
       'warning'
     );
     return;
@@ -334,14 +334,14 @@ export async function handleHudCommand(
   if (sub === 'hide') {
     adapter.hidden = true;
     uiController.unmountUI(ctx);
-    sendFeedback(ctx, `[pi-hub] HUD hidden. Run "/hud show" to restore.`, 'info');
+    sendFeedback(ctx, `[pi-hud] HUD hidden. Run "/hud show" to restore.`, 'info');
     return;
   }
 
   if (sub === 'show') {
     adapter.hidden = false;
     uiController.mount(ctx);
-    sendFeedback(ctx, `[pi-hub] HUD shown.`, 'info');
+    sendFeedback(ctx, `[pi-hud] HUD shown.`, 'info');
     return;
   }
 
@@ -349,10 +349,10 @@ export async function handleHudCommand(
     adapter.hidden = !adapter.hidden;
     if (adapter.hidden) {
       uiController.unmountUI(ctx);
-      sendFeedback(ctx, `[pi-hub] HUD hidden.`, 'info');
+      sendFeedback(ctx, `[pi-hud] HUD hidden.`, 'info');
     } else {
       uiController.mount(ctx);
-      sendFeedback(ctx, `[pi-hub] HUD shown.`, 'info');
+      sendFeedback(ctx, `[pi-hud] HUD shown.`, 'info');
     }
     return;
   }
@@ -365,7 +365,7 @@ export async function handleHudCommand(
       adapter.quotaEngine.forceRefresh(),
     ]);
     uiController.mount(ctx);
-    sendFeedback(ctx, `[pi-hub] Configuration and probes reloaded.`, 'info');
+    sendFeedback(ctx, `[pi-hud] Configuration and probes reloaded.`, 'info');
     return;
   }
 
@@ -378,7 +378,7 @@ export async function handleHudCommand(
 
   sendFeedback(
     ctx,
-    `[pi-hub] Unknown subcommand "${sub}". Run "/hud help" for available commands.`,
+    `[pi-hud] Unknown subcommand "${sub}". Run "/hud help" for available commands.`,
     'warning'
   );
 }
@@ -391,7 +391,7 @@ export function registerHudCommand(
   try {
     api.registerCommand?.('hud', {
       description:
-        'Configure and inspect pi-hub HUD (presets, multi-provider quotas, placement, language, diagnostics)',
+        'Configure and inspect pi-hud HUD (presets, multi-provider quotas, placement, language, diagnostics)',
       getArgumentCompletions: (prefix: string) => getHudArgumentCompletions(prefix),
       handler: async (args: string, ctx: HudCommandContext) => {
         await handleHudCommand(args, ctx, adapter, uiController);

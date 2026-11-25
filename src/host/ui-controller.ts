@@ -12,8 +12,8 @@ import type {
   HudTUI,
 } from './sdk-types.ts';
 
-export const HUD_WIDGET_KEY = 'pi-hub-hud';
-export const HUD_STATUS_KEY = 'pi-hub';
+export const HUD_WIDGET_KEY = 'pi-hud-hud';
+export const HUD_STATUS_KEY = 'pi-hud';
 
 export function collectQuotaResetTimestamps(
   snapshots: ReadonlyArray<ProviderQuotaSnapshot | null | undefined>
@@ -128,7 +128,7 @@ export class HudUIController {
   /**
    * 智能双端挂载策略：
    * - pi 默认挂载至 setFooter（当 placement === 'widget' 时挂载至 setWidget belowEditor 以支持与第三方 footer 扩展共存）
-   * - omp 自动挂载至 setWidget(key, componentFactory, { placement: 'belowEditor' }) 并同步 setStatus('pi-hub', summary)
+   * - omp 自动挂载至 setWidget(key, componentFactory, { placement: 'belowEditor' }) 并同步 setStatus('pi-hud', summary)
    */
   public mount(ctx?: HudExtensionContext): void {
     if (this.disposed) return;

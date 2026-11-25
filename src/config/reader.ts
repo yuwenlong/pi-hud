@@ -12,7 +12,10 @@ export type HudPaths = {
   configFile: string;
   quotaCacheFile: string;
   fallbackConfigFile: string;
+  legacyConfigFile?: string;
+  legacyFallbackConfigFile?: string;
   projectConfigFile?: string;
+  legacyProjectConfigFile?: string;
 };
 
 const MAX_CONFIG_FILE_BYTES = 64 * 1024;
@@ -62,39 +65,21 @@ export function resolveHudPaths(
   const homeDir = env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir();
   const piAgentDir = resolvePiAgentDir(homeDir, env);
   const ompAgentDir = resolveOmpAgentDir(homeDir, env);
-  const piHubDir = path.join(piAgentDir, 'pi-hub');
-  const ompHubDir = path.join(ompAgentDir, 'pi-hub');
-
-  let agentDir: string;
-  let dataDir: string;
-  let fallbackDir: string;
-
-  if (env.PI_HUB_DIR?.trim()) {
-    dataDir = path.resolve(env.PI_HUB_DIR.trim());
-    agentDir = hostKind === 'omp' ? ompAgentDir : piAgentDir;
-    fallbackDir = hostKind === 'omp' ? piHubDir : ompHubDir;
-  } else if (hostKind === 'omp') {
-    agentDir = ompAgentDir;
-    dataDir = ompHubDir;
-    fallbackDir = piHubDir;
-  } else {
-    agentDir = piAgentDir;
-    dataDir = piHubDir;
-    fallbackDir = ompHubDir;
-  }
-
-  const configFile = path.join(dataDir, 'config.json');
-  const quotaCacheFile = path.join(dataDir, 'quota-cache.json');
-  const fallbackConfigFile = path.join(fallbackDir, 'config.json');
-  const projectConfigFile = cwd ? path.join(path.resolve(cwd), '.pi-hub.json') : undefined;
+  const agentDir = hostKind === 'omp' ? ompAgentDir : piAgentDir;
+  const fallbackAgentDir = hostKind === 'omp' ? piAgentDir : ompAgentDir;
+  const customDir = env.PI_HUD_DIR?.trim() || env.PI_HUB_DIR?.trim();
+  const dataDir = customDir ? path.resolve(customDir) : path.join(agentDir, 'pi-hud');
 
   return {
     agentDir,
     dataDir,
-    configFile,
-    quotaCacheFile,
-    fallbackConfigFile,
-    projectConfigFile,
+    configFile: path.join(dataDir, 'config.json'),
+    quotaCacheFile: path.join(dataDir, 'quota-cache.json'),
+    fallbackConfigFile: path.join(fallbackAgentDir, 'pi-hud', 'config.json'),
+    legacyConfigFile: customDir ? undefined : path.join(agentDir, 'pi-hub', 'config.json'),
+    legacyFallbackConfigFile: path.join(fallbackAgentDir, 'pi-hub', 'config.json'),
+    projectConfigFile: cwd ? path.resolve(cwd, '.pi-hud.json') : undefined,
+    legacyProjectConfigFile: cwd ? path.resolve(cwd, '.pi-hub.json') : undefined,
   };
 }
 
@@ -299,21 +284,21 @@ export function mergeHudConfig(
 export function loadHudConfig(paths: HudPaths): HudConfig {
   let config = createDefaultConfig();
 
-  const primaryRaw = safeParseJsonFile(paths.configFile);
-  if (primaryRaw) {
-    config = mergeHudConfig(config, primaryRaw);
-  } else if (paths.fallbackConfigFile && paths.fallbackConfigFile !== paths.configFile) {
-    const fallbackRaw = safeParseJsonFile(paths.fallbackConfigFile);
-    if (fallbackRaw) {
-      config = mergeHudConfig(config, fallbackRaw);
+  for (const file of new Set([
+    paths.configFile, paths.legacyConfigFile, paths.fallbackConfigFile, paths.legacyFallbackConfigFile,
+  ])) {
+    const globalRaw = file ? safeParseJsonFile(file) : null;
+    if (globalRaw) {
+      config = mergeHudConfig(config, globalRaw);
+      break;
     }
   }
 
-  if (paths.projectConfigFile) {
-    const projectRaw = safeParseJsonFile(paths.projectConfigFile);
-    if (projectRaw) {
-      config = mergeHudConfig(config, projectRaw);
-    }
+  const projectRaw =
+    (paths.projectConfigFile && safeParseJsonFile(paths.projectConfigFile)) ||
+    (paths.legacyProjectConfigFile && safeParseJsonFile(paths.legacyProjectConfigFile));
+  if (projectRaw) {
+    config = mergeHudConfig(config, projectRaw);
   }
 
   return config;
@@ -323,6 +308,7 @@ export function saveHudConfig(paths: HudPaths, partialOrFull: DeepPartial<HudCon
   const existing = loadHudConfig({
     ...paths,
     projectConfigFile: undefined,
+    legacyProjectConfigFile: undefined,
   });
   const merged = mergeHudConfig(
     existing,

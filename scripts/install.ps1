@@ -1,8 +1,8 @@
 #Requires -Version 5.1
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = if ($env:PI_HUB_REPO_URL) { $env:PI_HUB_REPO_URL } else { "https://github.com/yuwenlong/pi-hub.git" }
-$InstallDir = if ($env:PI_HUB_INSTALL_DIR) { $env:PI_HUB_INSTALL_DIR } else { Join-Path $HOME ".pi-hub" }
+$RepoUrl = if ($env:PI_HUD_REPO_URL) { $env:PI_HUD_REPO_URL } elseif ($env:PI_HUB_REPO_URL) { $env:PI_HUB_REPO_URL } else { "https://github.com/yuwenlong/pi-hud.git" }
+$InstallDir = if ($env:PI_HUD_INSTALL_DIR) { $env:PI_HUD_INSTALL_DIR } elseif ($env:PI_HUB_INSTALL_DIR) { $env:PI_HUB_INSTALL_DIR } else { Join-Path $HOME ".pi-hud" }
 $ForceReplace = ($args -contains "--force") -or ($args -contains "-f")
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
@@ -30,14 +30,14 @@ if ($NodeMajor -lt 22 -or ($NodeMajor -eq 22 -and $NodeMinor -lt 18)) {
 $LocalRoot = $null
 if ($PSScriptRoot) {
     $CandidateRoot = Split-Path -Parent $PSScriptRoot
-    if ((Test-Path -LiteralPath (Join-Path $CandidateRoot "package.json")) -and (Test-Path -LiteralPath (Join-Path $CandidateRoot "bin\pi-hub.mjs"))) {
+    if ((Test-Path -LiteralPath (Join-Path $CandidateRoot "package.json")) -and (Test-Path -LiteralPath (Join-Path $CandidateRoot "bin\pi-hud.mjs"))) {
         $LocalRoot = $CandidateRoot
     }
 }
 
 if ($LocalRoot) {
-    Write-Host "Using local pi-hub repository at: $LocalRoot" -ForegroundColor Cyan
-    & node (Join-Path $LocalRoot "bin\pi-hub.mjs") install @args
+    Write-Host "Using local pi-hud repository at: $LocalRoot" -ForegroundColor Cyan
+    & node (Join-Path $LocalRoot "bin\pi-hud.mjs") install @args
     exit $LASTEXITCODE
 }
 
@@ -47,7 +47,17 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
 }
 
 if (Test-Path -LiteralPath (Join-Path $InstallDir ".git")) {
-    Write-Host "Updating existing pi-hub installation at $InstallDir..." -ForegroundColor Cyan
+    $Package = $null
+    try {
+        $Package = Get-Content -LiteralPath (Join-Path $InstallDir "package.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        $Package = $null
+    }
+    if (($Package.name -notin @("pi-hud", "pi-hub")) -or ("./index.ts" -notin @($Package.pi.extensions))) {
+        Write-Error "$InstallDir is not a pi-hud checkout. Set PI_HUD_INSTALL_DIR to a different path."
+        exit 1
+    }
+    Write-Host "Updating existing pi-hud installation at $InstallDir..." -ForegroundColor Cyan
     $DirtyStatus = (& git -C $InstallDir status --porcelain)
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Failed to inspect git status in $InstallDir."
@@ -67,45 +77,14 @@ if (Test-Path -LiteralPath (Join-Path $InstallDir ".git")) {
         Write-Error "Failed to reset $InstallDir to origin/main."
         exit 1
     }
+} elseif ($null -ne (Get-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue)) {
+    Write-Error "$InstallDir already exists. Run the script from a pi-hud checkout or set PI_HUD_INSTALL_DIR to a different path."
+    exit 1
 } else {
-    $ExistingItem = Get-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
-    if ($null -ne $ExistingItem) {
-        $IsPiHubDir = $false
-        $PkgPath = Join-Path $InstallDir "package.json"
-        if (Test-Path -LiteralPath $PkgPath) {
-            try {
-                $PkgObj = Get-Content -LiteralPath $PkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($PkgObj.name -eq "pi-hub") {
-                    $IsPiHubDir = $true
-                }
-            } catch {
-                $IsPiHubDir = $false
-            }
-        }
-        if ($IsPiHubDir -or $ForceReplace) {
-            Write-Host "Replacing existing non-git pi-hub directory at $InstallDir..." -ForegroundColor Yellow
-            $IsReparse = (($ExistingItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
-            if ($IsReparse) {
-                if ($ExistingItem.PSIsContainer -or (($ExistingItem.Attributes -band [System.IO.FileAttributes]::Directory) -ne 0)) {
-                    [System.IO.Directory]::Delete($InstallDir, $false)
-                } else {
-                    $ExistingItem.Delete()
-                }
-            } else {
-                Remove-Item -LiteralPath $InstallDir -Recurse -Force
-            }
-            & git clone --depth 1 $RepoUrl $InstallDir
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        } else {
-            Write-Error "$InstallDir already exists and is not a pi-hub git repository. Remove it manually, set PI_HUB_INSTALL_DIR to another path, or re-run with --force."
-            exit 1
-        }
-    } else {
-        Write-Host "Cloning pi-hub to $InstallDir..." -ForegroundColor Cyan
-        & git clone --depth 1 $RepoUrl $InstallDir
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    }
+    Write-Host "Cloning pi-hud to $InstallDir..." -ForegroundColor Cyan
+    & git clone --depth 1 $RepoUrl $InstallDir
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-& node (Join-Path $InstallDir "bin\pi-hub.mjs") install @args
+& node (Join-Path $InstallDir "bin\pi-hud.mjs") install @args
 exit $LASTEXITCODE

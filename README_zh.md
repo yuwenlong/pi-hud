@@ -1,4 +1,4 @@
-# pi-hub
+# pi-hud
 
 > 面向 **`pi`** (`@earendil-works/pi-coding-agent`) 与 **`omp`** (`Oh My Pi`) 的实时 HUD 状态栏、多提供商配额监控与精准性能遥测扩展。
 
@@ -15,7 +15,7 @@
 ### 1. 默认展开模式（`lineLayout = "expanded"`，`display.quotaStyle = "active"`）
 
 ```text
-[kimi-coding | Kimi K3 ● max]  pi-hub git:(main *↑1)  pi  费用 $0.05  64.2 tok/s  3m20s
+[kimi-coding | Kimi K3 ● max]  pi-hud git:(main *↑1)  pi  费用 $0.05  64.2 tok/s  3m20s
 上下文 ████░░░░░░ 38% (入: 12k, 缓: 48k, 出: 3k)  5h: ██████ 100.00% ~2h1m  7d: █████░ 89.00% ~3d2h  内存 ██████░░░░ 63% (14.2GB / 22.5GB)  缓存命中 █████████░ 89.2%
 2 AGENTS.md  6 MCP  2 扩展
 Token: 63k (入:12k 出:3k 缓:48k)
@@ -27,7 +27,7 @@ rtk: active
 ### 2. 展开多提供商双栏配额对照表（`display.quotaStyle = "table"` 或 `/hud quota all`）
 
 ```text
-[kimi-coding | Kimi K3 ● max]  pi-hub git:(main)  pi  费用 $0.06  78.5 tok/s  5m12s
+[kimi-coding | Kimi K3 ● max]  pi-hud git:(main)  pi  费用 $0.06  78.5 tok/s  5m12s
 上下文 ████░░░░░░ 37% (入: 10k, 缓: 42k, 出: 2.5k)  内存 ██████░░░░ 63% (14.2GB / 22.5GB)  缓存命中 █████████░ 92.1%
   ───────────────────────────────────────────────────────────────────────────────
   ▸Kimi 5h        █████░  81.00% ~1h42m │  Claude 5h      ████░░  72.00% ~2h14m
@@ -42,7 +42,7 @@ rtk: active
 ╭─ Editor (omp) ───────────────────────────────────────────────────────────────────────────────────╮
 │ > /hud compact                                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-[openai-codex | GPT-5.3 Codex ◕ xhigh]  pi-hub git:(main)  上下文 ████░░░░░░ 41%  5h: ███░░░ 54.00% ~58m  缓存命中 █████████░ 86.4%  费用 $0.09  71.0 tok/s  4m05s  omp
+[openai-codex | GPT-5.3 Codex ◕ xhigh]  pi-hud git:(main)  上下文 ████░░░░░░ 41%  5h: ███░░░ 54.00% ~58m  缓存命中 █████████░ 86.4%  费用 $0.09  71.0 tok/s  4m05s  omp
 ▸Codex: 5h██░ 7d██░  Kimi: 5h██░ 7d███  Claude: 5h██░ 7d██░  DeepSeek: ¥42.80
 [GPT-5.3 Codex ◕] │ ctx:41% │ 5h:54.0% │ CH:86% │ $0.09
 ```
@@ -59,7 +59,7 @@ rtk: active
   - **`omp` 原生使用量报告透传**：**Google Antigravity**、**Gemini CLI** 等提供商在 **`omp` 宿主下通过原生 `authStorage.usage.reports()` 透传支持**（`src/quota/omp-bridge.ts`），并兼容 `omp` 的 `~/.omp/agent/agent.db` 凭据库；在 **`pi`** 下对无内置远程抓取器的提供商自动优雅退化为会话遥测。
   - **纯 API-Key 模型优雅退化**：当模型使用标准 API Key（如 `sk-ant-api...`、`OPENAI_API_KEY`、OpenRouter 等）且无远程配额接口时，自动隐藏无意义的配额报错，聚焦展示当前会话累计费用（Cost）、输入/输出 Tokens、实时生成速度（TPS）与缓存命中率。
 - **基于 `detectInputScope` 的分模型精准缓存命中率计算**：
-  - 不同提供商对 `usage.input` 的统计口径不同（部分仅含未命中缓存的输入，部分已包含 `cacheRead`）。`pi-hub` 采用 `detectInputScope`（基于 `cacheRead / totalInput > 1.25` 启发式校准）按模型独立归集，彻底杜绝跨模型切换时缓存命中率失真或超过 100%。
+  - 不同提供商对 `usage.input` 的统计口径不同（部分仅含未命中缓存的输入，部分已包含 `cacheRead`）。`pi-hud` 采用 `detectInputScope`（基于 `cacheRead / totalInput > 1.25` 启发式校准）按模型独立归集，彻底杜绝跨模型切换时缓存命中率失真或超过 100%。
 - **与生态插件和谐共存**：
   - 在 `footer` 模式下自动读取并渲染 `footerData.getExtensionStatuses()`，完美保留 **`rtk.ts`**、**`plan-guard`**、**`pi-mcp-adapter`**、**`ponytail`** 等扩展注册的状态文本。
   - 支持随时切换为 **`widget` 模式**（`/hud placement widget`），与 **`@liziy/token-stats`** 同屏并存、互不覆盖。
@@ -68,49 +68,59 @@ rtk: active
 
 ## 一键安装
 
-安装脚本默认将仓库克隆至 `~/.pi-hub`（可通过 `PI_HUB_INSTALL_DIR` 自定义），并把扩展软链接至 `~/.pi/agent/extensions/pi-hub` 与 `~/.omp/agent/extensions/pi-hub`（优先遵循 `PI_CODING_AGENT_DIR`、`OMP_AGENT_DIR` 与 `OMP_HOME` 环境变量）。运行环境要求 **Node.js >= 22.18.0**。
+安装脚本默认将仓库克隆至 `~/.pi-hud`（可通过 `PI_HUD_INSTALL_DIR` 自定义），并把扩展软链接至 `~/.pi/agent/extensions/pi-hud` 与 `~/.omp/agent/extensions/pi-hud`（优先遵循 `PI_CODING_AGENT_DIR`、`OMP_AGENT_DIR` 与 `OMP_HOME` 环境变量）。运行环境要求 **Node.js >= 22.18.0**。
 
 ### Linux / macOS / WSL
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/yuwenlong/pi-hub/main/scripts/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yuwenlong/pi-hud/main/scripts/install.sh)
 ```
 
 或从本地克隆的仓库直接安装（自动复用本地目录，不重复下载）：
 
 ```bash
-git clone https://github.com/yuwenlong/pi-hub.git ~/.pi-hub
-bash ~/.pi-hub/scripts/install.sh
+git clone https://github.com/yuwenlong/pi-hud.git ~/.pi-hud
+bash ~/.pi-hud/scripts/install.sh
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
 # 无参默认安装
-irm https://raw.githubusercontent.com/yuwenlong/pi-hub/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/yuwenlong/pi-hud/main/scripts/install.ps1 | iex
 ```
 
 如需传入 `--target=both` 等安装参数，请先克隆或下载仓库至本地后再调用脚本：
 
 ```powershell
-git clone https://github.com/yuwenlong/pi-hub.git "$HOME\.pi-hub"
-& "$HOME\.pi-hub\scripts\install.ps1" --target=both
+git clone https://github.com/yuwenlong/pi-hud.git "$HOME\.pi-hud"
+& "$HOME\.pi-hud\scripts\install.ps1" --target=both
 ```
 
 ### 安装参数
 
-支持向 `scripts/install.sh`、`scripts/install.ps1` 或 `node ~/.pi-hub/bin/pi-hub.mjs install` 传入以下参数：
+支持向 `scripts/install.sh`、`scripts/install.ps1` 或 `node ~/.pi-hud/bin/pi-hud.mjs install` 传入以下参数：
 
 ```bash
 # 指定安装目标引擎 (auto | pi | omp | both)
-bash ~/.pi-hub/scripts/install.sh --target=both
+bash ~/.pi-hud/scripts/install.sh --target=both
 
 # 以 widget 模式安装（适合希望保留 @liziy/token-stats 底部栏的用户）
-bash ~/.pi-hub/scripts/install.sh --placement=widget
+bash ~/.pi-hud/scripts/install.sh --placement=widget
 
 # 默认开启多提供商双栏配额对照表
-bash ~/.pi-hub/scripts/install.sh --quota=table
+bash ~/.pi-hud/scripts/install.sh --quota=table
 ```
+
+### 从 `pi-hub`（v0.1.1 及更早版本）升级
+
+1. 退出 Pi 和 Oh My Pi，按原安装方式移除各宿主中的旧扩展入口。对于软链接或 Junction，先确认其目标，再移除 `extensions/` 下的链接。旧安装脚本使用 `~/.pi/agent/extensions/pi-hub` 和 `~/.omp/agent/extensions/pi-hub`。如曾使用自定义宿主目录或手工命名链接，也请检查对应位置。如果旧扩展是复制进去的，将该目录移出 `extensions/`。
+2. 若使用 Pi 包管理器，先用 `pi list` 查看原安装来源，再执行 `pi remove <来源>`。项目级安装请在项目中加 `--local`。若曾在 `settings.json` 的 `extensions` 中填写路径，仅移除对应条目。若使用过 `omp plugin link` 或 `omp plugin install`，请执行 `omp plugin uninstall pi-hub`。若在移动或更新仓库后找不到旧插件名，可检查 `~/.omp/plugins/node_modules/pi-hub` 是否指向原 HUD 仓库，确认后移除这个链接。
+3. 按上方说明安装 `pi-hud`，然后重启宿主。每个宿主选一种安装方式。继续通过宿主管理时，可执行 `pi install git:github.com/yuwenlong/pi-hud` 或 `omp plugin link <pi-hud 仓库路径>`。若曾用 `npm link` 注册旧 CLI，可执行 `npm unlink -g pi-hub`，再从新版仓库执行 `npm link`。
+
+新版无法读取对应的新文件时，会回退到旧的 `pi-hub/config.json` 或项目级 `.pi-hub.json`。修改设置时写入 `pi-hud/config.json` 或自定义数据目录。也可以在新路径尚无配置时手工复制旧文件。旧仓库、配置和缓存会保留，`/hud` 用法照旧。
+
+如有自定义环境变量，可将 `PI_HUB_` 前缀改为 `PI_HUD_`，适用于 `INSTALL_DIR`、`REPO_URL`、`DIR`、`HOST`、`LANG` 和 `ASCII`。旧变量仍可作为回退。运行 `node ~/.pi-hud/bin/pi-hud.mjs config path --target=both` 可查看当前配置的写入路径。
 
 ---
 
@@ -120,21 +130,23 @@ bash ~/.pi-hub/scripts/install.sh --quota=table
 
 ```bash
 # 移除扩展软链接（保留配置文件）
-bash ~/.pi-hub/uninstall.sh
+bash ~/.pi-hud/uninstall.sh
 
-# 彻底清理软链接、配置与缓存目录以及 ~/.pi-hub 仓库
-bash ~/.pi-hub/uninstall.sh --purge
+# 清理软链接、当前配置和缓存文件，以及 ~/.pi-hud 仓库
+bash ~/.pi-hud/uninstall.sh --purge
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
 # 移除扩展软链接 / Junction
-& "$HOME\.pi-hub\uninstall.ps1"
+& "$HOME\.pi-hud\uninstall.ps1"
 
-# 彻底清理全部配置与缓存
-& "$HOME\.pi-hub\uninstall.ps1" --purge
+# 清理当前配置和缓存文件
+& "$HOME\.pi-hud\uninstall.ps1" --purge
 ```
+
+若通过宿主安装，请执行 `pi remove <来源>` 或 `omp plugin uninstall pi-hud`。
 
 ---
 
@@ -166,20 +178,20 @@ bash ~/.pi-hub/uninstall.sh --purge
 ## 配置项说明
 
 配置文件路径：
-- **`pi`**：`~/.pi/agent/pi-hub/config.json`（或 `$PI_CODING_AGENT_DIR/pi-hub/config.json`）
-- **`omp`**：`~/.omp/agent/pi-hub/config.json`（或 `$OMP_AGENT_DIR/pi-hub/config.json`、`$OMP_HOME/agent/pi-hub/config.json`）
-- **项目级覆盖配置（可选）**：`<cwd>/.pi-hub.json`
+- **`pi`**：`~/.pi/agent/pi-hud/config.json`（或 `$PI_CODING_AGENT_DIR/pi-hud/config.json`）
+- **`omp`**：`~/.omp/agent/pi-hud/config.json`（或 `$OMP_AGENT_DIR/pi-hud/config.json`、`$OMP_HOME/agent/pi-hud/config.json`）
+- **项目级覆盖配置（可选）**：`<cwd>/.pi-hud.json`
 
-可在终端通过 `node ~/.pi-hub/bin/pi-hub.mjs` 直接查看或修改（若在仓库内执行过 `npm link` 或将 `bin/` 加入 `PATH`，也可直接使用 `pi-hub`）：
+可在终端通过 `node ~/.pi-hud/bin/pi-hud.mjs` 直接查看或修改（若在仓库内执行过 `npm link`，也可直接使用 `pi-hud`）：
 
 ```bash
-node ~/.pi-hub/bin/pi-hub.mjs doctor
-node ~/.pi-hub/bin/pi-hub.mjs config get
-node ~/.pi-hub/bin/pi-hub.mjs config set display.quotaStyle table
-node ~/.pi-hub/bin/pi-hub.mjs config set placement widget
-node ~/.pi-hub/bin/pi-hub.mjs config set language zh-Hans
-node ~/.pi-hub/bin/pi-hub.mjs config preset full
-node ~/.pi-hub/bin/pi-hub.mjs config reset
+node ~/.pi-hud/bin/pi-hud.mjs doctor
+node ~/.pi-hud/bin/pi-hud.mjs config get
+node ~/.pi-hud/bin/pi-hud.mjs config set display.quotaStyle table
+node ~/.pi-hud/bin/pi-hud.mjs config set placement widget
+node ~/.pi-hud/bin/pi-hud.mjs config set language zh-Hans
+node ~/.pi-hud/bin/pi-hud.mjs config preset full
+node ~/.pi-hud/bin/pi-hud.mjs config reset
 ```
 
 ### 顶层配置项

@@ -1,6 +1,6 @@
 node_modules/
 data/
-.pi-hub-test/
+.pi-hud-test/
 *.log
 .DS_Store
 coverage/

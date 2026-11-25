@@ -1,11 +1,11 @@
 ---
 name: hud
-description: Diagnose, configure, preview, and manage pi-hub HUD statusline in pi and omp via /hud subcommands and pi-hub CLI.
+description: Diagnose, configure, preview, and manage pi-hud HUD statusline in pi and omp via /hud subcommands and pi-hud CLI.
 ---
 
-# pi-hub HUD Skill (`/hud`)
+# pi-hud HUD Skill (`/hud`)
 
-Use this skill when the user wants to inspect, toggle, refresh, switch presets/layouts, or troubleshoot the `pi-hub` statusline and multi-provider quota HUD inside `pi` (`@earendil-works/pi-coding-agent`) or `omp` (`Oh My Pi`).
+Use this skill when the user wants to inspect, toggle, refresh, switch presets/layouts, or troubleshoot the `pi-hud` statusline and multi-provider quota HUD inside `pi` (`@earendil-works/pi-coding-agent`) or `omp` (`Oh My Pi`).
 
 ## Slash Command Reference (`/hud`)
 
@@ -28,39 +28,39 @@ Inside an active `pi` or `omp` interactive session, use `/hud` with the followin
 | `/hud doctor` | Force-refresh configured quotas and report host capabilities (`setFooter`/`setHeader`/`ompUsage`), effective placement, config/cache paths, active model `detectInputScope` & cache hit rate, per-provider quota statuses/sources, and `pi` footer coexistence tips. |
 | `/hud help` | Display `/hud` subcommand help. |
 
-## CLI Management (`node ~/.pi-hub/bin/pi-hub.mjs`)
+## CLI Management (`node ~/.pi-hud/bin/pi-hud.mjs`)
 
-When operating from a shell outside `pi` or `omp`, use the standalone Node.js CLI (`node ~/.pi-hub/bin/pi-hub.mjs`, or `pi-hub` if you have run `npm link` or added `bin/` to `PATH`):
+When operating from a shell outside `pi` or `omp`, use the standalone Node.js CLI (`node ~/.pi-hud/bin/pi-hud.mjs`, or `pi-hud` if you have run `npm link`):
 
 ```bash
-# Link extension into ~/.pi/agent/extensions/pi-hub and/or ~/.omp/agent/extensions/pi-hub
+# Link extension into ~/.pi/agent/extensions/pi-hud and/or ~/.omp/agent/extensions/pi-hud
 # (respects PI_CODING_AGENT_DIR, OMP_AGENT_DIR, and OMP_HOME)
-node ~/.pi-hub/bin/pi-hub.mjs install [--target=auto|pi|omp|both] [--placement=auto|footer|widget] [--quota=active|table|compact|minimal]
+node ~/.pi-hud/bin/pi-hud.mjs install [--target=auto|pi|omp|both] [--placement=auto|footer|widget] [--quota=active|table|compact|minimal]
 
 # Inspect Node version (>=22.18.0), symlink health, coexistence (@liziy/token-stats, rtk.ts), and credential metadata
-node ~/.pi-hub/bin/pi-hub.mjs doctor [--json]
+node ~/.pi-hud/bin/pi-hud.mjs doctor [--json]
 
 # Read or update configuration from terminal
-node ~/.pi-hub/bin/pi-hub.mjs config get
-node ~/.pi-hub/bin/pi-hub.mjs config set display.quotaStyle table
-node ~/.pi-hub/bin/pi-hub.mjs config set placement widget
-node ~/.pi-hub/bin/pi-hub.mjs config set language zh-Hans
-node ~/.pi-hub/bin/pi-hub.mjs config preset full
-node ~/.pi-hub/bin/pi-hub.mjs config reset
+node ~/.pi-hud/bin/pi-hud.mjs config get
+node ~/.pi-hud/bin/pi-hud.mjs config set display.quotaStyle table
+node ~/.pi-hud/bin/pi-hud.mjs config set placement widget
+node ~/.pi-hud/bin/pi-hud.mjs config set language zh-Hans
+node ~/.pi-hud/bin/pi-hud.mjs config preset full
+node ~/.pi-hud/bin/pi-hud.mjs config reset
 
 # Remove extension symlinks (add --purge to remove config/cache directories)
-node ~/.pi-hub/bin/pi-hub.mjs uninstall [--target=auto|pi|omp|both] [--purge]
+node ~/.pi-hud/bin/pi-hud.mjs uninstall [--target=auto|pi|omp|both] [--purge]
 ```
 
 ## Troubleshooting Guide
 
 1. **Coexistence with `@liziy/token-stats` in `pi`**:
-   - Both `pi-hub` (in `footer` mode) and `@liziy/token-stats` register `ctx.ui.setFooter(...)`.
-   - To run both simultaneously without overriding each other's footer, run `/hud placement widget` (or `node ~/.pi-hub/bin/pi-hub.mjs config set placement widget`). Alternatively, `pi-hub` natively includes per-model TPS, cache hit rate (`detectInputScope`), and session cost so `@liziy/token-stats` can be disabled in `~/.pi/agent/settings.json`.
+   - Both `pi-hud` (in `footer` mode) and `@liziy/token-stats` register `ctx.ui.setFooter(...)`.
+   - To run both simultaneously without overriding each other's footer, run `/hud placement widget` (or `node ~/.pi-hud/bin/pi-hud.mjs config set placement widget`). Alternatively, `pi-hud` natively includes per-model TPS, cache hit rate (`detectInputScope`), and session cost so `@liziy/token-stats` can be disabled in `~/.pi/agent/settings.json`.
 2. **Coexistence with `rtk.ts` / `plan-guard` / `pi-mcp-adapter`**:
-   - Extensions that publish status via `ctx.ui.setStatus(id, text)` are automatically preserved and rendered by `pi-hub` through `footerData.getExtensionStatuses()` when `display.showExtensionStatuses` is `true`.
+   - Extensions that publish status via `ctx.ui.setStatus(id, text)` are automatically preserved and rendered by `pi-hud` through `footerData.getExtensionStatuses()` when `display.showExtensionStatuses` is `true`.
 3. **Provider Quota Scope & Graceful Degradation to Session Telemetry**:
-   - `pi-hub` includes **10 built-in HTTP quota/balance fetchers** (`kimi`, `glm`, `zai`, `minimax`, `deepseek`, `commandcode`, `opencode-go`, `anthropic` OAuth, `openai-codex` OAuth, `github-copilot`).
+   - `pi-hud` includes **10 built-in HTTP quota/balance fetchers** (`kimi`, `glm`, `zai`, `minimax`, `deepseek`, `commandcode`, `opencode-go`, `anthropic` OAuth, `openai-codex` OAuth, `github-copilot`).
    - Under **`omp`**, additional providers such as **Google Antigravity** and **Gemini CLI** are supported via native `authStorage.usage.reports()` passthrough.
    - Under **`pi`** (or for pure API keys without a remote quota endpoint), unsupported providers automatically degrade gracefully to showing real-time Session Cost, Token I/O, TPS, and Cache Hit Rate (`detectInputScope`).
-   - Run `node ~/.pi-hub/bin/pi-hub.mjs doctor` in shell or `/hud doctor` in session to verify detected credentials (`auth.json`, `models.json`, `agent.db`, or env vars) and quota adapter statuses.
+   - Run `node ~/.pi-hud/bin/pi-hud.mjs doctor` in shell or `/hud doctor` in session to verify detected credentials (`auth.json`, `models.json`, `agent.db`, or env vars) and quota adapter statuses.

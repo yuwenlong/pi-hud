@@ -1,4 +1,4 @@
-# pi-hub
+# pi-hud
 
 > Real-time HUD Statusline, Multi-Provider Quota Monitor & Precision Telemetry Extension for **`pi`** (`@earendil-works/pi-coding-agent`) and **`omp`** (`Oh My Pi`).
 
@@ -15,7 +15,7 @@
 ### 1. Default Expanded Mode (`lineLayout = "expanded"`, `display.quotaStyle = "active"`)
 
 ```text
-[kimi-coding | Kimi K3 ● max]  pi-hub git:(main *↑1)  pi  Cost $0.05  64.2 tok/s  3m20s
+[kimi-coding | Kimi K3 ● max]  pi-hud git:(main *↑1)  pi  Cost $0.05  64.2 tok/s  3m20s
 Context ████░░░░░░ 38% (in: 12k, cache: 48k, out: 3k)  5h: ██████ 100.00% ~2h1m  7d: █████░ 89.00% ~3d2h  RAM ██████░░░░ 63% (14.2GB / 22.5GB)  Cache Hit █████████░ 89.2%
 2 AGENTS.md  6 MCP  2 Ext
 Tokens: 63k (in:12k out:3k cache:48k)
@@ -27,7 +27,7 @@ rtk: active
 ### 2. Multi-Provider Quota Table (`display.quotaStyle = "table"` or `/hud quota all`)
 
 ```text
-[kimi-coding | Kimi K3 ● max]  pi-hub git:(main)  pi  Cost $0.06  78.5 tok/s  5m12s
+[kimi-coding | Kimi K3 ● max]  pi-hud git:(main)  pi  Cost $0.06  78.5 tok/s  5m12s
 Context ████░░░░░░ 37% (in: 10k, cache: 42k, out: 2.5k)  RAM ██████░░░░ 63% (14.2GB / 22.5GB)  Cache Hit █████████░ 92.1%
   ───────────────────────────────────────────────────────────────────────────────
   ▸Kimi 5h        █████░  81.00% ~1h42m │  Claude 5h      ████░░  72.00% ~2h14m
@@ -42,7 +42,7 @@ Context ████░░░░░░ 37% (in: 10k, cache: 42k, out: 2.5k)  RAM
 ╭─ Editor (omp) ───────────────────────────────────────────────────────────────────────────────────╮
 │ > /hud compact                                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-[openai-codex | GPT-5.3 Codex ◕ xhigh]  pi-hub git:(main)  Context ████░░░░░░ 41%  5h: ███░░░ 54.00% ~58m  Cache Hit █████████░ 86.4%  Cost $0.09  71.0 tok/s  4m05s  omp
+[openai-codex | GPT-5.3 Codex ◕ xhigh]  pi-hud git:(main)  Context ████░░░░░░ 41%  5h: ███░░░ 54.00% ~58m  Cache Hit █████████░ 86.4%  Cost $0.09  71.0 tok/s  4m05s  omp
 ▸Codex: 5h██░ 7d██░  Kimi: 5h██░ 7d███  Claude: 5h██░ 7d██░  DeepSeek: ¥42.80
 [GPT-5.3 Codex ◕] │ ctx:41% │ 5h:54.0% │ CH:86% │ $0.09
 ```
@@ -61,56 +61,66 @@ Context ████░░░░░░ 37% (in: 10k, cache: 42k, out: 2.5k)  RAM
 - **Precision Per-Model Cache Hit Calculation (`detectInputScope`)**:
   - Automatically detects whether a provider reports `input` tokens as *total input* or *un-cached input only* via heuristic calibration (`cacheRead / totalInput > 1.25`), preventing >100% or skewed cache hit percentages across mixed-model sessions.
 - **Harmonious Extension Coexistence**:
-  - In `footer` mode, `pi-hub` automatically reads and renders `footerData.getExtensionStatuses()`, preserving status badges from **`rtk.ts`**, **`plan-guard`**, **`pi-mcp-adapter`**, and **`ponytail`**.
+  - In `footer` mode, `pi-hud` automatically reads and renders `footerData.getExtensionStatuses()`, preserving status badges from **`rtk.ts`**, **`plan-guard`**, **`pi-mcp-adapter`**, and **`ponytail`**.
   - Supports one-command switching to **`widget` mode** (`/hud placement widget`) to run side-by-side with **`@liziy/token-stats`** without footer conflicts.
 
 ---
 
 ## One-Line Installation
 
-The install scripts clone the repository to `~/.pi-hub` (customizable via `PI_HUB_INSTALL_DIR`) and link the extension to `~/.pi/agent/extensions/pi-hub` and/or `~/.omp/agent/extensions/pi-hub` (respecting `PI_CODING_AGENT_DIR`, `OMP_AGENT_DIR`, and `OMP_HOME`). Requires **Node.js >= 22.18.0**.
+The install scripts clone the repository to `~/.pi-hud` (customizable via `PI_HUD_INSTALL_DIR`) and link the extension to `~/.pi/agent/extensions/pi-hud` and/or `~/.omp/agent/extensions/pi-hud` (respecting `PI_CODING_AGENT_DIR`, `OMP_AGENT_DIR`, and `OMP_HOME`). Requires **Node.js >= 22.18.0**.
 
 ### Linux / macOS / WSL
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/yuwenlong/pi-hub/main/scripts/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yuwenlong/pi-hud/main/scripts/install.sh)
 ```
 
 Or install from a local git clone:
 
 ```bash
-git clone https://github.com/yuwenlong/pi-hub.git ~/.pi-hub
-bash ~/.pi-hub/scripts/install.sh
+git clone https://github.com/yuwenlong/pi-hud.git ~/.pi-hud
+bash ~/.pi-hud/scripts/install.sh
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
 # Default installation (no arguments)
-irm https://raw.githubusercontent.com/yuwenlong/pi-hub/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/yuwenlong/pi-hud/main/scripts/install.ps1 | iex
 ```
 
 To pass installation flags (such as `--target=both`), clone or download the repository first and invoke the local script:
 
 ```powershell
-git clone https://github.com/yuwenlong/pi-hub.git "$HOME\.pi-hub"
-& "$HOME\.pi-hub\scripts\install.ps1" --target=both
+git clone https://github.com/yuwenlong/pi-hud.git "$HOME\.pi-hud"
+& "$HOME\.pi-hud\scripts\install.ps1" --target=both
 ```
 
 ### Install Options
 
-You can pass flags to `scripts/install.sh`, `scripts/install.ps1`, or `node ~/.pi-hub/bin/pi-hub.mjs install`:
+You can pass flags to `scripts/install.sh`, `scripts/install.ps1`, or `node ~/.pi-hud/bin/pi-hud.mjs install`:
 
 ```bash
 # Target a specific engine (auto | pi | omp | both)
-bash ~/.pi-hub/scripts/install.sh --target=both
+bash ~/.pi-hud/scripts/install.sh --target=both
 
 # Start in widget mode (ideal if you want to keep @liziy/token-stats footer)
-bash ~/.pi-hub/scripts/install.sh --placement=widget
+bash ~/.pi-hud/scripts/install.sh --placement=widget
 
 # Enable the multi-provider quota comparison table by default
-bash ~/.pi-hub/scripts/install.sh --quota=table
+bash ~/.pi-hud/scripts/install.sh --quota=table
 ```
+
+### Upgrading from `pi-hub` (v0.1.1 and earlier)
+
+1. Close Pi and Oh My Pi. Remove the old extension entry from each host where you installed it. For a symlink or junction, check its target and unlink only the entry in `extensions/`. The old installer used `~/.pi/agent/extensions/pi-hub` and `~/.omp/agent/extensions/pi-hub`. Include any custom agent directories or manually chosen link names. Move any old copied extension directory outside `extensions/`.
+2. If you used Pi's package manager, run `pi remove <source>` with the source shown by `pi list`. Add `--local` from the project for a project package. If you configured an `extensions` path in `settings.json`, remove that entry. If you ran `omp plugin link` or `omp plugin install`, run `omp plugin uninstall pi-hub`. If the old name is already absent after moving or updating the checkout, check whether `~/.omp/plugins/node_modules/pi-hub` points to your HUD checkout and remove that link.
+3. Install `pi-hud` using the instructions above and restart your host. Choose one installation method per host. For host-managed installations, use `pi install git:github.com/yuwenlong/pi-hud` or `omp plugin link <path-to-pi-hud>`. If you previously ran `npm link` for the old CLI, run `npm unlink -g pi-hub` and rerun `npm link` from the new checkout.
+
+The new release reads your old `pi-hub/config.json` and project `.pi-hub.json` when it cannot load the corresponding new files. Configuration changes are saved to `pi-hud/config.json` or your custom data directory. You can also copy your old configuration to the new path if that path is still empty. The old repository, configuration and cache files remain on disk. `/hud` works as before.
+
+If you customized environment variables, rename the `PI_HUB_` prefix to `PI_HUD_`. This applies to `INSTALL_DIR`, `REPO_URL`, `DIR`, `HOST`, `LANG`, and `ASCII`. Existing names still work as fallbacks. Use `node ~/.pi-hud/bin/pi-hud.mjs config path --target=both` to show the new write paths.
 
 ---
 
@@ -120,21 +130,23 @@ bash ~/.pi-hub/scripts/install.sh --quota=table
 
 ```bash
 # Remove extension symlinks (keeps config)
-bash ~/.pi-hub/uninstall.sh
+bash ~/.pi-hud/uninstall.sh
 
-# Remove symlinks, config/cache directories, and ~/.pi-hub clone
-bash ~/.pi-hub/uninstall.sh --purge
+# Remove symlinks, current config/cache files, and the ~/.pi-hud clone
+bash ~/.pi-hud/uninstall.sh --purge
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
 # Remove extension junctions
-& "$HOME\.pi-hub\uninstall.ps1"
+& "$HOME\.pi-hud\uninstall.ps1"
 
 # Full purge
-& "$HOME\.pi-hub\uninstall.ps1" --purge
+& "$HOME\.pi-hud\uninstall.ps1" --purge
 ```
+
+For a host-managed installation, use `pi remove <source>` or `omp plugin uninstall pi-hud`.
 
 ---
 
@@ -166,20 +178,20 @@ Run these commands directly inside `pi` or `omp`:
 ## Configuration Reference
 
 Configuration is stored in:
-- **`pi`**: `~/.pi/agent/pi-hub/config.json` (or `$PI_CODING_AGENT_DIR/pi-hub/config.json`)
-- **`omp`**: `~/.omp/agent/pi-hub/config.json` (or `$OMP_AGENT_DIR/pi-hub/config.json`, `$OMP_HOME/agent/pi-hub/config.json`)
-- **Project override (optional)**: `<cwd>/.pi-hub.json`
+- **`pi`**: `~/.pi/agent/pi-hud/config.json` (or `$PI_CODING_AGENT_DIR/pi-hud/config.json`)
+- **`omp`**: `~/.omp/agent/pi-hud/config.json` (or `$OMP_AGENT_DIR/pi-hud/config.json`, `$OMP_HOME/agent/pi-hud/config.json`)
+- **Project override (optional)**: `<cwd>/.pi-hud.json`
 
-Inspect or modify settings from your terminal via `node ~/.pi-hub/bin/pi-hub.mjs` (or `pi-hub` if you ran `npm link` or added `bin/` to `PATH`):
+Inspect or modify settings from your terminal via `node ~/.pi-hud/bin/pi-hud.mjs` (or `pi-hud` if you ran `npm link`):
 
 ```bash
-node ~/.pi-hub/bin/pi-hub.mjs doctor
-node ~/.pi-hub/bin/pi-hub.mjs config get
-node ~/.pi-hub/bin/pi-hub.mjs config set display.quotaStyle table
-node ~/.pi-hub/bin/pi-hub.mjs config set placement widget
-node ~/.pi-hub/bin/pi-hub.mjs config set language zh-Hans
-node ~/.pi-hub/bin/pi-hub.mjs config preset full
-node ~/.pi-hub/bin/pi-hub.mjs config reset
+node ~/.pi-hud/bin/pi-hud.mjs doctor
+node ~/.pi-hud/bin/pi-hud.mjs config get
+node ~/.pi-hud/bin/pi-hud.mjs config set display.quotaStyle table
+node ~/.pi-hud/bin/pi-hud.mjs config set placement widget
+node ~/.pi-hud/bin/pi-hud.mjs config set language zh-Hans
+node ~/.pi-hud/bin/pi-hud.mjs config preset full
+node ~/.pi-hud/bin/pi-hud.mjs config reset
 ```
 
 ### Top-Level Options

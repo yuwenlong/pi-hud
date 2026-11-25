@@ -1,19 +1,19 @@
 ---
 name: hud-config
-description: 当用户想要配置或自定义 pi-hub 的显示设置（预设布局、多模型配额模式、位置、语言、颜色等）时触发。
+description: 当用户想要配置或自定义 pi-hud 的显示设置（预设布局、多模型配额模式、位置、语言、颜色等）时触发。
 ---
 
-# pi-hub 配置指南 (`hud-config`)
+# pi-hud 配置指南 (`hud-config`)
 
-当用户希望自定义 `pi-hub` 在 `pi`（`@earendil-works/pi-coding-agent`）或 `omp`（`Oh My Pi`）中的状态栏布局、多提供商配额面板模式、挂载位置、语言、元素显隐或 ANSI 配色时，使用本技能。
+当用户希望自定义 `pi-hud` 在 `pi`（`@earendil-works/pi-coding-agent`）或 `omp`（`Oh My Pi`）中的状态栏布局、多提供商配额面板模式、挂载位置、语言、元素显隐或 ANSI 配色时，使用本技能。
 
 ## 配置文件路径
 
-- **`pi` (`@earendil-works/pi-coding-agent`)**：`~/.pi/agent/pi-hub/config.json`（或 `$PI_CODING_AGENT_DIR/pi-hub/config.json`）
-- **`omp` (`Oh My Pi`)**：`~/.omp/agent/pi-hub/config.json`（或 `$OMP_AGENT_DIR/pi-hub/config.json`、`$OMP_HOME/agent/pi-hub/config.json`）
-- **项目级覆盖配置（可选）**：`<cwd>/.pi-hub.json`
+- **`pi` (`@earendil-works/pi-coding-agent`)**：`~/.pi/agent/pi-hud/config.json`（或 `$PI_CODING_AGENT_DIR/pi-hud/config.json`）
+- **`omp` (`Oh My Pi`)**：`~/.omp/agent/pi-hud/config.json`（或 `$OMP_AGENT_DIR/pi-hud/config.json`、`$OMP_HOME/agent/pi-hud/config.json`）
+- **项目级覆盖配置（可选）**：`<cwd>/.pi-hud.json`
 
-可通过会话内 `/hud` 子命令、终端 CLI 命令 `node ~/.pi-hub/bin/pi-hub.mjs config set <key> <value>`（若已通过 `npm link` 或配置 `PATH` 也可直接使用 `pi-hub`），或直接编辑 `config.json` 后执行 `/hud reload` 生效。
+可通过会话内 `/hud` 子命令、终端 CLI 命令 `node ~/.pi-hud/bin/pi-hud.mjs config set <key> <value>`（若已执行 `npm link` 也可直接使用 `pi-hud`），或直接编辑 `config.json` 后执行 `/hud reload` 生效。
 
 ## 完整配置字段参考 (`HudConfig`)
 
@@ -189,10 +189,10 @@ description: 当用户想要配置或自定义 pi-hub 的显示设置（预设�
 ## 常用配置命令示例
 
 - **开启下方多提供商双栏配额对照表**：
-  会话内输入 `/hud quota table`（或 `/hud quota all`），或终端执行 `node ~/.pi-hub/bin/pi-hub.mjs config set display.quotaStyle table`
+  会话内输入 `/hud quota table`（或 `/hud quota all`），或终端执行 `node ~/.pi-hud/bin/pi-hud.mjs config set display.quotaStyle table`
 - **切换为与 `@liziy/token-stats` 并存的 Widget 模式**：
-  会话内输入 `/hud placement widget`，或终端执行 `node ~/.pi-hub/bin/pi-hub.mjs config set placement widget`
+  会话内输入 `/hud placement widget`，或终端执行 `node ~/.pi-hud/bin/pi-hud.mjs config set placement widget`
 - **切换为简体中文 / 英文**：
-  会话内输入 `/hud lang zh-Hans` 或 `/hud lang en`，或终端执行 `node ~/.pi-hub/bin/pi-hub.mjs config set language zh-Hans`
+  会话内输入 `/hud lang zh-Hans` 或 `/hud lang en`，或终端执行 `node ~/.pi-hud/bin/pi-hud.mjs config set language zh-Hans`
 - **切换预设布局**：
-  会话内输入 `/hud full` / `/hud essential` / `/hud minimal`，或终端执行 `node ~/.pi-hub/bin/pi-hub.mjs config preset full`
+  会话内输入 `/hud full` / `/hud essential` / `/hud minimal`，或终端执行 `node ~/.pi-hud/bin/pi-hud.mjs config preset full`
