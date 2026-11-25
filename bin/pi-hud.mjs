@@ -65,10 +65,10 @@ function skillLinks(agentDir) {
   }));
 }
 
-function ompProjectDirs() {
+function ompProjectDirs(configName) {
   const dirs = [];
   for (let dir = process.cwd(); ; dir = path.dirname(dir)) {
-    const configDir = path.join(dir, ".omp");
+    const configDir = path.join(dir, configName);
     if (fs.existsSync(configDir)) dirs.push(configDir);
     if (path.dirname(dir) === dir) return dirs;
   }
@@ -83,16 +83,18 @@ function resolveTargetPaths(env = process.env) {
   const ompPaths = resolveHudPaths("omp", env);
   const { agentDir: piAgentDir } = piPaths;
   const { agentDir: ompAgentDir } = ompPaths;
+  const ompConfigName = env.PI_CONFIG_DIR?.trim() || ".omp";
+  const ompHome = path.join(homeDir, ompConfigName);
   const ompBaseDir = env.OMP_HOME?.trim() ? path.resolve(env.OMP_HOME.trim()) : path.dirname(ompAgentDir);
-  const ompDefaultDir = path.join(homeDir, ".omp", "agent");
+  const scopedProfile = env.OMP_PROFILE?.trim() && env.OMP_PROFILE.trim() !== "default";
   const ompGlobalDirs = new Set([
     ompAgentDir,
-    ompDefaultDir,
-    path.join(homeDir, ".omp"),
-    ...(env.PI_CODING_AGENT_DIR?.trim() ? [path.resolve(env.PI_CODING_AGENT_DIR.trim())] : []),
-    ...(env.XDG_CONFIG_HOME?.trim() ? [path.resolve(env.XDG_CONFIG_HOME.trim(), "omp")] : []),
+    scopedProfile ? ompBaseDir : ompHome,
+    ...(!scopedProfile ? [path.join(ompHome, "agent")] : []),
+    ...(!scopedProfile && env.PI_CODING_AGENT_DIR?.trim() ? [path.resolve(env.PI_CODING_AGENT_DIR.trim())] : []),
+    ...(!scopedProfile && env.XDG_CONFIG_HOME?.trim() ? [path.resolve(env.XDG_CONFIG_HOME.trim(), "omp")] : []),
   ]);
-  const ompProjects = ompProjectDirs();
+  const ompProjects = ompProjectDirs(ompConfigName);
   const xdgData = env.XDG_DATA_HOME?.trim() || path.join(homeDir, ".local", "share");
 
   return {
@@ -124,8 +126,7 @@ function resolveTargetPaths(env = process.env) {
       ],
       pluginsDirs: new Set([
         path.join(ompBaseDir, "plugins"),
-        path.join(homeDir, ".omp", "plugins"),
-        path.resolve(xdgData, "omp", "plugins"),
+        ...(!scopedProfile ? [path.join(ompHome, "plugins"), path.resolve(xdgData, "omp", "plugins")] : []),
         ...ompProjects.map((dir) => path.join(dir, "plugins")),
       ]),
     },
@@ -268,6 +269,15 @@ function isLinkTo(linkPath, source) {
   }
 }
 
+function isSameDirectory(left, right) {
+  if (left === right) return true;
+  try {
+    return fs.realpathSync(left) === fs.realpathSync(right);
+  } catch {
+    return false;
+  }
+}
+
 function createDirectoryLink(linkPath, source) {
   if (isLinkTo(linkPath, source)) return;
   fs.mkdirSync(path.dirname(linkPath), { recursive: true });
@@ -302,43 +312,68 @@ function checkExtensionExists(target, extName) {
   );
 }
 
-function isLocalHudSource(sourcePath) {
+function readLocalHudPackage(sourcePath) {
   try {
     const resolved = fs.realpathSync(sourcePath);
     const file = fs.statSync(resolved).isFile();
     const parent = path.dirname(resolved);
     const root = file ? (path.basename(parent) === "dist" ? path.dirname(parent) : parent) : resolved;
     const pkg = readJsonSafe(path.join(root, "package.json"));
-    return HUD_PACKAGE_NAMES.includes(pkg?.name) &&
+    const matches = HUD_PACKAGE_NAMES.includes(pkg?.name) &&
       [pkg.pi, pkg.omp].some((manifest) =>
         Array.isArray(manifest?.extensions) && manifest.extensions.some((entry) =>
           typeof entry === "string" && /^\.\/(dist\/)?index\.[jt]s$/.test(entry) &&
           (!file || path.resolve(root, entry) === resolved)));
+    return matches ? { root, pkg } : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-function matchesHudPath(source, baseDir, homeDir) {
+function isLocalHudSource(sourcePath) {
+  return Boolean(readLocalHudPackage(sourcePath));
+}
+
+function matchesOfficialHudRepo(source) {
+  if (typeof source !== "string") return false;
+  const explicit = /^(?:git:\s*)?(?:https?|ssh|git):\/\/(?:[^/]+@)?github\.com(?::\d+)?\/yuwenlong\/pi-hu[bd](?:\.git)?\/?(?:[@#].+)?$/i;
+  const gitPrefixed = /^git:\s*(?:github\.com\/|git@github\.com:|github:)?yuwenlong\/pi-hu[bd](?:\.git)?\/?(?:[@#].+)?$/i;
+  return explicit.test(source) || gitPrefixed.test(source);
+}
+
+function ownsLocalHudSource(sourcePath) {
+  const local = readLocalHudPackage(sourcePath);
+  if (!local) return false;
+  if (isSameDirectory(local.root, REPO_ROOT)) return true;
+  const repository = local.pkg.repository;
+  const metadataUrl = typeof repository === "string" ? repository : repository?.url;
+  const officialManifest = typeof metadataUrl === "string" && matchesOfficialHudRepo(metadataUrl.replace(/^git\+/, ""));
+  if (metadataUrl && !officialManifest) return false;
+  if (lstatIfPresent(path.join(local.root, ".git"))) {
+    const origin = spawnSync("git", ["-C", local.root, "remote", "get-url", "origin"], { encoding: "utf8", timeout: 2000 });
+    if (origin.status === 0) return matchesOfficialHudRepo(origin.stdout.trim().replace(/^git@github\.com:/, "git:git@github.com:"));
+  }
+  return officialManifest;
+}
+
+function matchesHudPath(source, baseDir, homeDir, checkPath = isLocalHudSource) {
   if (typeof source !== "string" || !source.trim()) return false;
   try {
     const value = source.trim();
     const resolved = value.startsWith("file://") ? fileURLToPath(value)
       : /^~[\\/]/.test(value) ? path.resolve(homeDir, value.slice(2))
       : path.resolve(baseDir, value);
-    return isLocalHudSource(resolved);
+    return checkPath(resolved);
   } catch {
     return false;
   }
 }
 
-function matchesPiHudSource(entry, settingsPath, homeDir) {
+function matchesPiHudSource(entry, settingsPath, homeDir, checkPath = isLocalHudSource) {
   const raw = typeof entry === "string" ? entry : entry?.source;
   const source = typeof raw === "string" ? raw.trim() : "";
   if (!source) return false;
-  const explicit = /^(?:git:\s*)?(?:https?|ssh|git):\/\/(?:[^/]+@)?github\.com(?::\d+)?\/yuwenlong\/pi-hu[bd](?:\.git)?\/?(?:[@#].+)?$/i;
-  const gitPrefixed = /^git:\s*(?:github\.com\/|git@github\.com:|github:)?yuwenlong\/pi-hu[bd](?:\.git)?\/?(?:[@#].+)?$/i;
-  return explicit.test(source) || gitPrefixed.test(source) || matchesHudPath(source, path.dirname(settingsPath), homeDir);
+  return matchesOfficialHudRepo(source) || matchesHudPath(source, path.dirname(settingsPath), homeDir, checkPath);
 }
 
 function findOmpPlugin(pluginsDirs) {
@@ -362,7 +397,7 @@ function readOmpYamlExtensions(configPath, scope) {
   const result = spawnSync("omp", ["config", "list", `--scope=${scope}`, "--json"], {
     encoding: "utf8",
     cwd: scope === "project" ? path.dirname(configDir) : process.cwd(),
-    env: scope === "global" ? { ...process.env, PI_CODING_AGENT_DIR: configDir } : process.env,
+    env: scope === "global" ? { ...process.env, OMP_PROFILE: "default", PI_CODING_AGENT_DIR: configDir } : process.env,
     timeout: 2500,
   });
   if (result.status === 0) {
@@ -410,21 +445,23 @@ function findOmpRegistration(info, homeDir) {
     });
     const settingsPath = path.join(dir, "settings.json");
     if (matches(readJsonSafe(settingsPath)?.extensions)) return settingsPath;
-    const configPath = path.join(dir, "config.yml");
-    if (fs.existsSync(configPath)) {
-      const entries = readOmpYamlExtensions(configPath, scope);
-      if (entries === null || matches(entries)) return configPath;
+    for (const filename of ["config.yml", "config.yaml"]) {
+      const configPath = path.join(dir, filename);
+      if (fs.existsSync(configPath)) {
+        const entries = readOmpYamlExtensions(configPath, scope);
+        if (entries === null || matches(entries)) return configPath;
+      }
     }
   }
 }
 
-function findHudRegistration(info, homeDir, permitCurrentLink = false) {
+function findHudRegistration(info, homeDir, allowedLinks) {
   const projectDir = path.resolve(".pi");
   const configDirs = info.name === "pi" ? [projectDir] : info.configDirs.map(({ dir }) => dir);
   for (const dir of new Set([info.extensionsDir, ...configDirs.map((dir) => path.join(dir, "extensions"))])) {
     for (const entry of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
       const candidate = path.join(dir, entry);
-      if (permitCurrentLink && candidate === info.linkPath && isLinkTo(candidate, REPO_ROOT)) continue;
+      if (allowedLinks?.has(candidate) && isLinkTo(candidate, REPO_ROOT)) continue;
       if (HUD_PACKAGE_NAMES.includes(entry.replace(/\.[jt]s$/, "")) || isLocalHudSource(candidate)) return candidate;
     }
   }
@@ -483,6 +520,14 @@ function managedCheckoutMarker() {
   return path.join(REPO_ROOT, ".git", MANAGED_MARKER);
 }
 
+function findInstallConfigConflict(paths, placement, quotaMode) {
+  if (existingConfigPath(paths) && !placement && !quotaMode) return;
+  const data = lstatIfPresent(paths.dataDir);
+  if (data && !data.isDirectory()) return paths.dataDir;
+  const config = lstatIfPresent(paths.configFile);
+  if (config && (!config.isFile() || managedLinks(managedDataMarker(paths)) === null)) return paths.configFile;
+}
+
 function initInstallConfig(info, placement, quotaMode) {
   const { paths } = info;
   const configPath = existingConfigPath(paths);
@@ -536,10 +581,16 @@ function runInstall(flags) {
     quotaMode = flags.quota;
   }
 
+  const allowedLinks = new Set([targetPaths.pi.linkPath, targetPaths.omp.linkPath]);
   for (const t of targets) {
     const info = targetPaths[t];
+    const configConflict = findInstallConfigConflict(info.paths, placement, quotaMode);
+    if (configConflict) {
+      console.error(`❌ Error: [${t}] Cannot write to an unmanaged configuration path: ${configConflict}`);
+      process.exit(1);
+    }
     const skillConflict = info.skills.find(({ link, source }) => lstatIfPresent(link) && !isLinkTo(link, source));
-    const conflict = findHudRegistration(info, targetPaths.homeDir, true) || skillConflict?.link;
+    const conflict = findHudRegistration(info, targetPaths.homeDir, allowedLinks) || skillConflict?.link;
     if (conflict) {
       console.error(`❌ Error: [${t}] Existing HUD registration or occupied resource path: ${conflict}`);
       console.error("Check the path and follow the README upgrade steps before retrying.");
@@ -583,7 +634,7 @@ function cleanupPiSettingsPackages(settingsPath, homeDir) {
   if (!settings || !Array.isArray(settings.packages)) return false;
 
   const beforeLen = settings.packages.length;
-  settings.packages = settings.packages.filter((entry) => !matchesPiHudSource(entry, settingsPath, homeDir));
+  settings.packages = settings.packages.filter((entry) => !matchesPiHudSource(entry, settingsPath, homeDir, ownsLocalHudSource));
 
   if (settings.packages.length !== beforeLen) {
     const stat = fs.lstatSync(settingsPath);
@@ -598,7 +649,7 @@ function isHudSkillLink(linkPath, name) {
   const link = inspectLinkStatus(linkPath);
   if (!link.isSymlink || !link.valid || path.basename(link.target) !== name) return false;
   const parent = path.dirname(link.target);
-  return path.basename(parent) === "skills" && isLocalHudSource(path.dirname(parent));
+  return path.basename(parent) === "skills" && ownsLocalHudSource(path.dirname(parent));
 }
 
 function purgeOwnedData(paths) {
@@ -644,11 +695,11 @@ function runUninstall(flags) {
   console.log(`pi-hud v${VERSION} uninstaller`);
   for (const t of targets) {
     const info = targetPaths[t];
-    const shared = hosts.some((other) => !targets.includes(other.name) && other.linkPath === info.linkPath);
+    const shared = hosts.some((other) => !targets.includes(other.name) && isSameDirectory(other.agentDir, info.agentDir));
     const link = inspectLinkStatus(info.linkPath);
     if (shared) {
       console.log(`[${t}] Preserved the extension and skills shared by both hosts: ${info.agentDir}`);
-    } else if (link.isSymlink && (link.target === REPO_ROOT || isLocalHudSource(info.linkPath))) {
+    } else if (link.isSymlink && ownsLocalHudSource(info.linkPath)) {
       fs.unlinkSync(info.linkPath);
       console.log(`[${t}] Removed extension link: ${info.linkPath}`);
     } else if (link.installed) {
@@ -676,7 +727,7 @@ function runUninstall(flags) {
     const remaining = hosts.filter((info) => findHudRegistration(info, targetPaths.homeDir));
     const pathsByDir = new Map(targets.map((t) => [targetPaths[t].paths.dataDir, targetPaths[t].paths]));
     for (const [dir, paths] of pathsByDir) {
-      if (!remaining.some((host) => host.paths.dataDir === dir)) purgeOwnedData(paths);
+      if (!remaining.some((host) => isSameDirectory(host.paths.dataDir, dir))) purgeOwnedData(paths);
     }
     if (remaining.length === 0) purgeManagedCheckout();
   }

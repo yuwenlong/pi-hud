@@ -54,7 +54,17 @@ function resolveOmpAgentDir(homeDir: string, env: NodeJS.ProcessEnv): string {
   if (env.OMP_HOME?.trim()) {
     return path.join(path.resolve(env.OMP_HOME.trim()), 'agent');
   }
-  return path.join(homeDir, '.omp', 'agent');
+  const configDir = env.PI_CONFIG_DIR?.trim();
+  const profile = env.OMP_PROFILE?.trim();
+  const ompHome = path.join(homeDir, configDir || '.omp');
+  if (profile && profile !== 'default' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) &&
+      !/(?:\.$|^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$))/.test(profile)) {
+    return path.join(ompHome, 'profiles', profile, 'agent');
+  }
+  if ((configDir || profile) && env.PI_CODING_AGENT_DIR?.trim()) {
+    return path.resolve(env.PI_CODING_AGENT_DIR.trim());
+  }
+  return path.join(ompHome, 'agent');
 }
 
 export function resolveHudPaths(

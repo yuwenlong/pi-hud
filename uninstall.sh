@@ -57,13 +57,21 @@ else
   PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
   PI_AGENT_DIR="${PI_AGENT_DIR%/}"
 
+  OMP_CONFIG_NAME="${PI_CONFIG_DIR:-.omp}"
+  OMP_PROFILE_NAME="${OMP_PROFILE:-default}"
   if [[ -n "${OMP_AGENT_DIR:-}" ]]; then
     OMP_AGENT_RESOLVED="${OMP_AGENT_DIR%/}"
   elif [[ -n "${OMP_HOME:-}" ]]; then
     OMP_AGENT_RESOLVED="${OMP_HOME%/}/agent"
+  elif [[ "$OMP_PROFILE_NAME" != default && "$OMP_PROFILE_NAME" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ && ! "$OMP_PROFILE_NAME" =~ (\.$|^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)) ]]; then
+    OMP_AGENT_RESOLVED="$HOME/${OMP_CONFIG_NAME#/}/profiles/$OMP_PROFILE_NAME/agent"
+  elif [[ -n "${PI_CONFIG_DIR:-}${OMP_PROFILE:-}" && -n "${PI_CODING_AGENT_DIR:-}" ]]; then
+    OMP_AGENT_RESOLVED="$PI_AGENT_DIR"
   else
-    OMP_AGENT_RESOLVED="$HOME/.omp/agent"
+    OMP_AGENT_RESOLVED="$HOME/${OMP_CONFIG_NAME#/}/agent"
   fi
+  if [[ -d "$PI_AGENT_DIR" ]]; then PI_AGENT_DIR="$(cd -P -- "$PI_AGENT_DIR" && pwd)"; fi
+  if [[ -d "$OMP_AGENT_RESOLVED" ]]; then OMP_AGENT_RESOLVED="$(cd -P -- "$OMP_AGENT_RESOLVED" && pwd)"; fi
 
   TARGET_LOWER="$(printf '%s' "$TARGET_ARG" | tr '[:upper:]' '[:lower:]')"
   case "$TARGET_LOWER" in

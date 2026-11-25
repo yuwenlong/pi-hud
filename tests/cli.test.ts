@@ -23,7 +23,10 @@ function buildCleanEnv(
   delete env.PI_CODING_AGENT_DIR;
   delete env.OMP_AGENT_DIR;
   delete env.OMP_HOME;
+  delete env.OMP_PROFILE;
+  delete env.PI_CONFIG_DIR;
   delete env.XDG_DATA_HOME;
+  delete env.XDG_CONFIG_HOME;
   delete env.PI_HUD_DIR;
   delete env.PI_HUB_DIR;
 
@@ -291,6 +294,7 @@ describe('bin/pi-hud.mjs CLI', () => {
       fs.mkdirSync(legacyDir);
       fs.writeFileSync(path.join(legacyDir, 'package.json'), JSON.stringify({
         name: 'pi-hub', pi: { extensions: ['./index.ts'] },
+        repository: 'https://github.com/yuwenlong/pi-hub.git',
       }));
       const unrelatedDir = path.join(piAgentDir, 'github.com', 'yuwenlong', 'pi-hub');
       fs.mkdirSync(unrelatedDir, { recursive: true });
@@ -314,6 +318,16 @@ describe('bin/pi-hud.mjs CLI', () => {
         assert.deepEqual(JSON.parse(fs.readFileSync(piSettingsPath, 'utf8')).packages, unrelated);
       }
       runCli(['install', '--target=pi'], tmpHome);
+      const otherHud = path.join(tmpHome, 'same named external HUD');
+      fs.mkdirSync(otherHud);
+      fs.writeFileSync(path.join(otherHud, 'package.json'), JSON.stringify({
+        name: 'pi-hud', pi: { extensions: ['./index.ts'] },
+        repository: { type: 'git', url: 'https://github.com/another-owner/pi-hud.git' },
+      }));
+      const external = { source: pathToFileURL(otherHud).href };
+      fs.writeFileSync(piSettingsPath, JSON.stringify({ packages: [...unrelated, external] }));
+      runCli(['uninstall', '--target=pi'], tmpHome);
+      assert.deepEqual(JSON.parse(fs.readFileSync(piSettingsPath, 'utf8')).packages, [...unrelated, external]);
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
@@ -366,6 +380,47 @@ describe('bin/pi-hud.mjs CLI', () => {
     }
   });
 
+  it('leaves existing unmanaged data unchanged when asked to override install settings', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-install-data-safety-'));
+    try {
+      const externalDir = path.join(tmpHome, 'external-settings');
+      const configPath = path.join(externalDir, 'config.json');
+      const original = '{"privateAppSetting":"keep"}\n';
+      fs.mkdirSync(externalDir);
+      fs.writeFileSync(configPath, original);
+      const dataLink = path.join(tmpHome, 'data-link');
+      fs.symlinkSync(externalDir, dataLink, process.platform === 'win32' ? 'junction' : 'dir');
+      for (const PI_HUD_DIR of [dataLink, externalDir]) {
+        assert.equal(runCliResult(['install', '--target=pi', '--placement=widget'], tmpHome, { PI_HUD_DIR }).status, 1);
+        assert.equal(fs.readFileSync(configPath, 'utf8'), original);
+        assert.equal(fs.existsSync(path.join(tmpHome, '.pi', 'agent', 'extensions', 'pi-hud')), false);
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves the other host when both agent paths resolve to one directory', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-shared-agent-test-'));
+    try {
+      const physical = path.join(tmpHome, 'physical-agent');
+      const alias = path.join(tmpHome, 'agent-alias');
+      fs.mkdirSync(physical);
+      fs.symlinkSync(physical, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      const env = { PI_CODING_AGENT_DIR: physical, OMP_AGENT_DIR: alias };
+      runCli(['install', '--target=both'], tmpHome, env);
+      const entries = ['extensions/pi-hud', 'skills/pi-hud', 'skills/pi-hud-config'];
+      for (const target of ['pi', 'omp']) {
+        runCli(['uninstall', `--target=${target}`, '--purge'], tmpHome, env);
+        for (const entry of entries) assert.equal(fs.lstatSync(path.join(physical, entry)).isSymbolicLink(), true);
+      }
+      runCli(['uninstall', '--target=both', '--purge'], tmpHome, env);
+      for (const entry of entries) assert.equal(fs.existsSync(path.join(physical, entry)), false);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
   it('only purges owned shared data after both hosts have been unlinked in either order', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-shared-data-test-'));
     try {
@@ -378,7 +433,10 @@ describe('bin/pi-hud.mjs CLI', () => {
           omp: { OMP_AGENT_DIR: agents.omp },
         };
         const sharedEnv = { PI_HUD_DIR: shared };
-        runCli(['install', '--target=both'], home, { ...sharedEnv, ...environment.pi, ...environment.omp });
+        const installEnv = { ...sharedEnv, ...environment.pi, ...environment.omp };
+        runCli(['install', '--target=both'], home, installEnv);
+        runCli(['install', '--target=both'], home, installEnv);
+        runCli(['install', '--target=omp'], home, installEnv);
         const configPath = path.join(shared, 'config.json');
         const config = fs.readFileSync(configPath, 'utf8');
 
@@ -421,7 +479,7 @@ describe('bin/pi-hud.mjs CLI', () => {
       const settings = path.join(agent, 'settings.json');
       fs.writeFileSync(settings, JSON.stringify({ extensions: [oldRepo] }));
       checkConflict(settings);
-      const config = path.join(agent, 'config.yml');
+      const config = path.join(agent, 'config.yaml');
       fs.writeFileSync(config, `extensions:\n  - ${JSON.stringify(oldRepo)}\n`);
       checkConflict(config);
       fs.mkdirSync(path.join(root, '.omp'));
@@ -435,6 +493,32 @@ describe('bin/pi-hud.mjs CLI', () => {
         fs.symlinkSync(oldRepo, link, process.platform === 'win32' ? 'junction' : 'dir');
         checkConflict(link);
       }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('uses Oh My Pi profile and config-directory paths for discovery and installation', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-omp-profile-test-'));
+    try {
+      const oldRepo = path.join(tmpHome, 'old-checkout');
+      fs.mkdirSync(oldRepo);
+      fs.writeFileSync(path.join(oldRepo, 'package.json'), JSON.stringify({
+        name: 'pi-hub', omp: { extensions: ['./index.ts'] },
+      }));
+      const agent = path.join(tmpHome, '.myomp', 'profiles', 'work', 'agent');
+      fs.mkdirSync(agent, { recursive: true });
+      const config = path.join(agent, 'config.yaml');
+      const env = { OMP_PROFILE: 'work', PI_CONFIG_DIR: '.myomp' };
+      fs.writeFileSync(config, `extensions: [${JSON.stringify(oldRepo)}]\n`);
+      const conflict = runCliResult(['install', '--target=omp'], tmpHome, env);
+      assert.equal(conflict.status, 1);
+      assert.ok(conflict.stderr.includes(config));
+      fs.unlinkSync(config);
+      runCli(['install', '--target=omp'], tmpHome, env);
+      assert.equal(fs.lstatSync(path.join(agent, 'extensions', 'pi-hud')).isSymbolicLink(), true);
+      assert.equal(fs.existsSync(path.join(agent, 'pi-hud', 'config.json')), true);
+      assert.equal(fs.existsSync(path.join(tmpHome, '.omp', 'agent', 'extensions', 'pi-hud')), false);
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }

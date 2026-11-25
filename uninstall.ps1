@@ -1,6 +1,26 @@
 #Requires -Version 5.1
 $ErrorActionPreference = "Stop"
 
+function Resolve-PhysicalDirectory([string]$Directory, [int]$Depth = 0) {
+    if (!$Directory -or $Depth -gt 64) { return }
+    try {
+        $Full = [IO.Path]::GetFullPath($Directory)
+        $Parent = Split-Path -Parent $Full
+        $Item = Get-Item -LiteralPath $Full -Force -ErrorAction SilentlyContinue
+        if ($null -ne $Item -and ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            $Target = @($Item.Target)[0]
+            if (!$Target) { return }
+            if (![IO.Path]::IsPathRooted($Target)) { $Target = Join-Path $Parent $Target }
+            return Resolve-PhysicalDirectory $Target ($Depth + 1)
+        }
+        if (!$Parent -or $Parent -eq $Full -or $Full -eq [IO.Path]::GetPathRoot($Full)) { return $Full }
+        $PhysicalParent = Resolve-PhysicalDirectory $Parent ($Depth + 1)
+        if ($PhysicalParent) { return Join-Path $PhysicalParent (Split-Path -Leaf $Full) }
+    } catch {
+        return
+    }
+}
+
 $InstallDir = if ($env:PI_HUD_INSTALL_DIR -and $env:PI_HUD_INSTALL_DIR.Trim()) {
     $env:PI_HUD_INSTALL_DIR.Trim()
 } elseif ($env:PI_HUB_INSTALL_DIR -and $env:PI_HUB_INSTALL_DIR.Trim()) {
@@ -71,30 +91,41 @@ if ($UseNodeCli) {
         Join-Path $HOME ".pi\agent"
     }
 
+    $OmpConfigName = if ($env:PI_CONFIG_DIR) { $env:PI_CONFIG_DIR.Trim() } else { ".omp" }
+    $OmpProfile = if ($env:OMP_PROFILE) { $env:OMP_PROFILE.Trim() } else { "default" }
+    $OmpConfigRoot = Join-Path $HOME $OmpConfigName
     $OmpAgentDir = if ($env:OMP_AGENT_DIR -and $env:OMP_AGENT_DIR.Trim()) {
         $env:OMP_AGENT_DIR.Trim()
     } elseif ($env:OMP_HOME -and $env:OMP_HOME.Trim()) {
         Join-Path $env:OMP_HOME.Trim() "agent"
+    } elseif ($OmpProfile -cne "default" -and $OmpProfile -cmatch '^[a-z0-9][a-z0-9._-]{0,63}$' -and
+              $OmpProfile -cnotmatch '(\.$|^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$))') {
+        Join-Path $OmpConfigRoot "profiles\$OmpProfile\agent"
+    } elseif (($env:PI_CONFIG_DIR -or $env:OMP_PROFILE) -and $env:PI_CODING_AGENT_DIR) {
+        $PiAgentDir
     } else {
-        Join-Path $HOME ".omp\agent"
+        Join-Path $OmpConfigRoot "agent"
     }
 
+    $PiPhysical = Resolve-PhysicalDirectory $PiAgentDir
+    $OmpPhysical = Resolve-PhysicalDirectory $OmpAgentDir
+    $SharedAgentDir = !$PiPhysical -or !$OmpPhysical -or $PiPhysical -eq $OmpPhysical
     $Links = @()
-    if ($RemovePi -and ($PiAgentDir -ne $OmpAgentDir -or $RemoveOmp)) {
+    if ($RemovePi -and (!$SharedAgentDir -or $RemoveOmp)) {
         $Links += (Join-Path $PiAgentDir "extensions\pi-hud")
     }
-    if ($RemoveOmp -and ($PiAgentDir -ne $OmpAgentDir -or $RemovePi)) {
+    if ($RemoveOmp -and (!$SharedAgentDir -or $RemovePi)) {
         $Links += (Join-Path $OmpAgentDir "extensions\pi-hud")
     }
 
-    $KnownCheckout = if ($CliBin) { Split-Path -Parent (Split-Path -Parent $CliBin) }
+    $KnownCheckout = if ($CliBin) { Resolve-PhysicalDirectory (Split-Path -Parent (Split-Path -Parent $CliBin)) }
     foreach ($Link in $Links) {
         $Item = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
         if ($null -ne $Item -and (Test-Path -LiteralPath (Join-Path $Link "bin\pi-hud.mjs") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $Link "package.json") -PathType Leaf)) {
             $IsReparse = (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
             if ($IsReparse) {
-                $Checkout = @($Item.Target)[0]
-                if (!$Checkout -or !$KnownCheckout -or [IO.Path]::GetFullPath($Checkout) -ne [IO.Path]::GetFullPath($KnownCheckout)) {
+                $Checkout = Resolve-PhysicalDirectory $Link
+                if (!$Checkout -or !$KnownCheckout -or $Checkout -ne $KnownCheckout) {
                     continue
                 }
                 foreach ($Skill in @("hud", "hud-config")) {
@@ -102,7 +133,7 @@ if ($UseNodeCli) {
                     $SkillItem = Get-Item -LiteralPath $SkillLink -Force -ErrorAction SilentlyContinue
                     if ($Checkout -and $null -ne $SkillItem -and $SkillItem.PSIsContainer -and
                         ($SkillItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and
-                        (@($SkillItem.Target)[0] -eq (Join-Path $Checkout "skills\$Skill"))) {
+                        ((Resolve-PhysicalDirectory $SkillLink) -eq (Join-Path $Checkout "skills\$Skill"))) {
                         [System.IO.Directory]::Delete($SkillLink, $false)
                     }
                 }

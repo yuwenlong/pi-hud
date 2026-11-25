@@ -68,7 +68,7 @@ Context ████░░░░░░ 37% (in: 10k, cache: 42k, out: 2.5k)  RAM
 
 ## One-Line Installation
 
-The install scripts clone the repository to `~/.pi-hud` (customizable via `PI_HUD_INSTALL_DIR`). They link `extensions/pi-hud`, `skills/pi-hud`, and `skills/pi-hud-config` in the chosen agent directory. The default directories are `~/.pi/agent` and `~/.omp/agent`. The scripts honor `PI_CODING_AGENT_DIR`, `OMP_AGENT_DIR`, and `OMP_HOME`. Requires **Node.js >= 22.18.0**.
+The install scripts clone the repository to `~/.pi-hud` (customizable via `PI_HUD_INSTALL_DIR`). They link `extensions/pi-hud`, `skills/pi-hud`, and `skills/pi-hud-config` in the chosen agent directory. The default directories are `~/.pi/agent` and `~/.omp/agent`. The scripts honor `PI_CODING_AGENT_DIR`, `OMP_AGENT_DIR`, and `OMP_HOME`, as well as Oh My Pi's `OMP_PROFILE` and `PI_CONFIG_DIR`. Requires **Node.js >= 22.18.0**.
 
 ### Linux / macOS / WSL
 
@@ -112,10 +112,12 @@ bash ~/.pi-hud/scripts/install.sh --placement=widget
 bash ~/.pi-hud/scripts/install.sh --quota=table
 ```
 
+When an existing configuration belongs to another application or lives in a linked directory, the installer preserves it. Use the default data directory or choose a directory for pi-hud before asking the installer to write configuration changes.
+
 ### Upgrading from `pi-hub` (v0.1.1 and earlier)
 
 1. Close Pi and Oh My Pi. Remove the old extension entry from each host where you installed it. For a symlink or junction, check its target and unlink only the entry in `extensions/`. The old installer used `~/.pi/agent/extensions/pi-hub` and `~/.omp/agent/extensions/pi-hub`. Include any custom agent directories or manually chosen link names. Move any old copied extension directory outside `extensions/`.
-2. If you used Pi's package manager, run `pi remove <source>` with the source shown by `pi list`. Add `--local` from the project for a project package. If you configured an `extensions` path in Pi's `settings.json`, remove that entry. For Oh My Pi, remove the matching path from `extensions` in the user or project `config.yml`, or from the older `settings.json`. Use `omp config list --scope=global --json` or `omp config list --scope=project --json` from the project root to find YAML entries.
+2. If you used Pi's package manager, run `pi remove <source>` with the source shown by `pi list`. Add `--local` from the project for a project package. If you configured an `extensions` path in Pi's `settings.json`, remove that entry. For Oh My Pi, remove the matching path from `extensions` in the user or project `config.yml` or `config.yaml`, or from the older `settings.json`. Use `omp config path` to locate the active user directory. Use `omp config list --scope=global --json` or `omp config list --scope=project --json` from the project root to find YAML entries.
 3. If you ran `omp plugin link` or `omp plugin install`, run `omp plugin uninstall pi-hub` with the scope you used to install it. The plugin directory can be under `~/.omp`, a project ancestor's `.omp`, or `$XDG_DATA_HOME/omp`. If the old name is already absent after moving or updating the checkout, verify the target of the `node_modules/pi-hub` link in that plugin directory before unlinking it.
 4. Install `pi-hud` using the instructions above and restart your host. Choose one installation method per host. For host-managed installations, use `pi install git:github.com/yuwenlong/pi-hud` or `omp plugin link <path-to-pi-hud>`. If you previously ran `npm link` for the old CLI, run `npm unlink -g pi-hub` and rerun `npm link` from the new checkout.
 

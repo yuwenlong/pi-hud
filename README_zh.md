@@ -68,7 +68,7 @@ rtk: active
 
 ## 一键安装
 
-安装脚本默认将仓库克隆至 `~/.pi-hud`（可通过 `PI_HUD_INSTALL_DIR` 自定义），并在所选宿主目录建立 `extensions/pi-hud`、`skills/pi-hud` 和 `skills/pi-hud-config` 链接。默认宿主目录为 `~/.pi/agent` 和 `~/.omp/agent`，可通过 `PI_CODING_AGENT_DIR`、`OMP_AGENT_DIR` 与 `OMP_HOME` 自定义。运行环境要求 **Node.js >= 22.18.0**。
+安装脚本默认将仓库克隆至 `~/.pi-hud`（可通过 `PI_HUD_INSTALL_DIR` 自定义），并在所选宿主目录建立 `extensions/pi-hud`、`skills/pi-hud` 和 `skills/pi-hud-config` 链接。默认宿主目录为 `~/.pi/agent` 和 `~/.omp/agent`，可通过 `PI_CODING_AGENT_DIR`、`OMP_AGENT_DIR` 与 `OMP_HOME` 自定义，脚本也支持 Oh My Pi 的 `OMP_PROFILE` 和 `PI_CONFIG_DIR`。运行环境要求 **Node.js >= 22.18.0**。
 
 ### Linux / macOS / WSL
 
@@ -112,10 +112,12 @@ bash ~/.pi-hud/scripts/install.sh --placement=widget
 bash ~/.pi-hud/scripts/install.sh --quota=table
 ```
 
+安装器会保留其他应用拥有的配置，以及位于链接目录中的已有配置。若要在安装时写入设置，请使用默认数据目录，或者为 pi-hud 指定专用目录。
+
 ### 从 `pi-hub`（v0.1.1 及更早版本）升级
 
 1. 退出 Pi 和 Oh My Pi，按原安装方式移除各宿主中的旧扩展入口。对于软链接或 Junction，先确认其目标，再移除 `extensions/` 下的链接。旧安装脚本使用 `~/.pi/agent/extensions/pi-hub` 和 `~/.omp/agent/extensions/pi-hub`。如曾使用自定义宿主目录或手工命名链接，也请检查对应位置。如果旧扩展是复制进去的，将该目录移出 `extensions/`。
-2. 若使用 Pi 包管理器，先用 `pi list` 查看原安装来源，再执行 `pi remove <来源>`。项目级安装请在项目中加 `--local`。若曾在 Pi 的 `settings.json` 中填写 `extensions` 路径，仅移除对应条目。Oh My Pi 的扩展路径可登记在用户或项目的 `config.yml`，也可能在旧版 `settings.json` 中。可从项目根运行 `omp config list --scope=global --json` 或 `omp config list --scope=project --json` 查找 YAML 中的条目。找到后仅移除 HUD 的路径。
+2. 若使用 Pi 包管理器，先用 `pi list` 查看原安装来源，再执行 `pi remove <来源>`。项目级安装请在项目中加 `--local`。若曾在 Pi 的 `settings.json` 中填写 `extensions` 路径，仅移除对应条目。Oh My Pi 的扩展路径可登记在用户或项目的 `config.yml`、`config.yaml`，也可能在旧版 `settings.json` 中。用 `omp config path` 查看当前用户配置目录，在项目根用 `omp config list --scope=global --json` 或 `omp config list --scope=project --json` 查找 YAML 条目。找到后仅移除 HUD 的路径。
 3. 若使用过 `omp plugin link` 或 `omp plugin install`，请在原安装作用域中执行 `omp plugin uninstall pi-hub`。插件目录可能位于 `~/.omp`、项目上级的 `.omp` 或 `$XDG_DATA_HOME/omp`。若在移动或更新仓库后找不到旧插件名，请先确认插件目录中的 `node_modules/pi-hub` 指向原 HUD 仓库，再移除这个链接。
 4. 按上方说明安装 `pi-hud`，然后重启宿主。每个宿主选一种安装方式。继续通过宿主管理时，可执行 `pi install git:github.com/yuwenlong/pi-hud` 或 `omp plugin link <pi-hud 仓库路径>`。若曾用 `npm link` 注册旧 CLI，可执行 `npm unlink -g pi-hub`，再从新版仓库执行 `npm link`。
 
