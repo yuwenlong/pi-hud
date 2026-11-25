@@ -616,6 +616,44 @@ function purgeOwnedData(paths) {
   console.log(`Purged config and cache files from ${paths.dataDir}`);
 }
 
+function checkoutHasOnlyUpstreamData(gitDir) {
+  if (lstatIfPresent(path.join(gitDir, "worktrees"))) return false;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("GIT_")));
+  env.GIT_ALLOW_PROTOCOL = "";
+  env.GIT_OPTIONAL_LOCKS = "0";
+  const git = (...args) => {
+    const result = spawnSync("git", [
+      "--git-dir", gitDir, "--work-tree", REPO_ROOT,
+      "-c", "core.fsmonitor=false", ...args,
+    ], { env, encoding: "utf8", timeout: 3000 });
+    return !result.error && result.status === 0 && !result.stderr.trim() ? result.stdout.trim() : null;
+  };
+
+  const originHead = "refs/remotes/origin/HEAD";
+  const originPrefix = "refs/remotes/origin/";
+  const upstream = git("symbolic-ref", "-q", originHead);
+  if (!upstream?.startsWith(originPrefix)) return false;
+  const branch = `refs/heads/${upstream.slice(originPrefix.length)}`;
+  if (git("symbolic-ref", "-q", "HEAD") !== branch) return false;
+
+  const refFormat = "--format=%(refname) %(objectname)";
+  const refList = git("for-each-ref", refFormat);
+  if (!refList) return false;
+  const refs = new Map(refList.split(/\r?\n/).map((line) => line.split(" ")));
+  const tip = refs.get(upstream);
+  if (!tip || refs.size !== 3 || refs.get(branch) !== tip || refs.get(originHead) !== tip) return false;
+
+  // A depth-one fetch can leave previous upstream tips outside the current shallow history.
+  const upstreamLog = git("reflog", "show", "--format=%H", upstream);
+  const cloneLog = git("reflog", "show", "--format=%H", originHead);
+  if (upstreamLog === null || cloneLog === null) return false;
+  const knownTips = new Set([tip, ...upstreamLog.split(/\r?\n/), ...cloneLog.split(/\r?\n/)]);
+  knownTips.delete("");
+  return git("fsck", "--no-reflogs", "--unreachable", "--no-progress", ...knownTips) === "" &&
+    git("status", "--porcelain", "--untracked-files=all", "--ignored") === "" &&
+    git("for-each-ref", refFormat) === refList;
+}
+
 function purgeManagedCheckout() {
   if (!lstatIfPresent(REPO_ROOT)?.isDirectory() || !isLocalHudSource(REPO_ROOT)) return;
   const marker = managedCheckoutMarker();
@@ -623,13 +661,10 @@ function purgeManagedCheckout() {
   if (links === null || links.length === 0 || links.some((link) => fs.existsSync(link))) return;
   const cwdRelative = path.relative(REPO_ROOT, process.cwd());
   if (!cwdRelative || (!cwdRelative.startsWith(`..${path.sep}`) && cwdRelative !== ".." && !path.isAbsolute(cwdRelative))) return;
-  const status = spawnSync("git", [
-    "--git-dir", path.dirname(marker), "--work-tree", REPO_ROOT,
-    "status", "--porcelain", "--untracked-files=all", "--ignored",
-  ], {
-    encoding: "utf8", timeout: 3000,
-  });
-  if (status.status !== 0 || status.stdout.trim()) return;
+  if (!checkoutHasOnlyUpstreamData(path.dirname(marker))) {
+    console.log(`Preserved managed checkout at ${REPO_ROOT} (local or unverified Git state).`);
+    return;
+  }
   fs.rmSync(REPO_ROOT, { recursive: true });
   console.log(`Removed managed checkout: ${REPO_ROOT}`);
 }

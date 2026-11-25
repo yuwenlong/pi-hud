@@ -64,7 +64,13 @@ if (Test-Path -LiteralPath (Join-Path $InstallDir ".git")) {
         exit 1
     }
     if (-not $ForceReplace -and ($DirtyStatus -join "").Trim().Length -gt 0) {
-        Write-Error "Local modifications detected in $InstallDir. Commit/stash them or re-run with --force to discard."
+        Write-Error "Local modifications detected in $InstallDir. Stash them or re-run with --force to discard."
+        exit 1
+    }
+    # Check the existing tracking ref before a shallow fetch moves its history boundary.
+    & git -C $InstallDir merge-base --is-ancestor HEAD refs/remotes/origin/main
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Cannot confirm that origin/main contains all local commits in $InstallDir. Update this checkout manually."
         exit 1
     }
     & git -C $InstallDir fetch --depth 1 origin main
@@ -82,7 +88,8 @@ if (Test-Path -LiteralPath (Join-Path $InstallDir ".git")) {
     exit 1
 } else {
     Write-Host "Cloning pi-hud to $InstallDir..." -ForegroundColor Cyan
-    & git clone --depth 1 $RepoUrl $InstallDir
+    # Keep local tag refs distinct from installer-owned refs.
+    & git clone --depth 1 --no-tags $RepoUrl $InstallDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Set-Content -LiteralPath (Join-Path $InstallDir ".git\pi-hud-managed") -Value "pi-hud" -Encoding Ascii
 }
