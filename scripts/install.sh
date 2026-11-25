@@ -70,10 +70,14 @@ if [[ -d "$INSTALL_DIR/.git" ]]; then
     echo "❌ Error: Local modifications detected in $INSTALL_DIR. Stash them or re-run with --force to discard." >&2
     exit 1
   fi
-  # Check the existing tracking ref before a shallow fetch moves its history boundary.
-  if ! git -C "$INSTALL_DIR" merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-    echo "❌ Error: Cannot confirm that origin/main contains all local commits in $INSTALL_DIR. Update this checkout manually." >&2
-    exit 1
+  LOCAL_HEAD="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD)"
+  if ! git -C "$INSTALL_DIR" merge-base --is-ancestor "$LOCAL_HEAD" refs/remotes/origin/main; then
+    # A previous shallow fetch may have moved origin/main before reset ran.
+    UPSTREAM_TIPS="$(git -C "$INSTALL_DIR" reflog show --format=%H refs/remotes/origin/main refs/remotes/origin/HEAD)"
+    if [[ $'\n'"$UPSTREAM_TIPS"$'\n' != *$'\n'"$LOCAL_HEAD"$'\n'* ]]; then
+      echo "❌ Error: Cannot confirm that origin/main contains all local commits in $INSTALL_DIR. Update this checkout manually." >&2
+      exit 1
+    fi
   fi
   if ! (git -C "$INSTALL_DIR" fetch --depth 1 origin main && git -C "$INSTALL_DIR" reset --hard origin/main); then
     echo "❌ Error: Failed to update pi-hud repository from origin/main." >&2
