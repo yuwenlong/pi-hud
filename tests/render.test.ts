@@ -19,6 +19,11 @@ import {
   mergeQuotaWindowMonotonic,
   QuotaEngine,
 } from '../src/quota/engine.ts';
+import {
+  isQuotaWindowActive,
+  isQuotaWindowExpired,
+  isQuotaWindowLimitActive,
+} from '../src/quota/types.ts';
 import type { ProviderQuotaSnapshot } from '../src/quota/types.ts';
 import {
   createRenderFrame,
@@ -239,7 +244,7 @@ describe('src/render/**', () => {
     const f = makeBaseFrame();
     const parts = renderActiveUsageParts(f, 'compact').map(stripAnsi);
     assert.equal(parts.length, 2);
-    assert.match(parts[0], /5h:\s+[█░]{6}\s+74\.57%\s+~4h38m/);
+    assert.match(parts[0], /5h:\s+[█░]{6}\s+74\.57%\s+~4h 38m/);
     assert.match(parts[1], /Wk:\s+[█░]{6}\s+61\.20%\s+~3d/);
 
     // 2. Model-scoped quota bucket matching (e.g. Antigravity Argon vs Hydrogen)
@@ -341,6 +346,74 @@ describe('src/render/**', () => {
     assert.equal(fallbackParts.length, 1);
     assert.match(fallbackParts[0], /API Key:\s+OpenAI\s+·\s+\$0\.05\s+·\s+63k tok/);
     assert.doesNotMatch(fallbackParts[0], /0%|error|failed/i);
+  });
+
+  it('renders expired quota windows reset to 100% without countdown and only flags limits for live windows', () => {
+    const f = makeBaseFrame();
+    const expiredAt = f.now - 1_000;
+
+    // Active mode: expired 0% window renders as full quota with no reset countdown
+    f.quota.active = {
+      ...f.quota.active!,
+      fiveHour: {
+        id: '5h',
+        label: '5h',
+        remainingPercent: 0,
+        usedPercent: 100,
+        resetsAtMs: expiredAt,
+        limitReached: true,
+      },
+      weekly: null,
+    };
+    const activeParts = renderActiveUsageParts(f, 'compact').map(stripAnsi);
+    assert.equal(activeParts.length, 1);
+    assert.match(activeParts[0], /5h:\s+[█░]{6}\s+100\.00%/);
+    assert.equal(activeParts[0].includes('~'), false);
+
+    // Expired window must not surface the limit warning in expanded table layout
+    f.config.display.quotaStyle = 'table';
+    f.quota.all = [f.quota.active!];
+    const expiredTable = renderHud(f).map(stripAnsi).join('\n');
+    assert.equal(expiredTable.includes(t('status.limitReached')), false);
+    assert.match(expiredTable, /5h\s+[█░]+\s+100\.00%/);
+
+    // Live 0% window still warns
+    f.quota.active = {
+      ...f.quota.active!,
+      fiveHour: {
+        id: '5h',
+        label: '5h',
+        remainingPercent: 0,
+        usedPercent: 100,
+        resetsAtMs: f.now + 3_600_000,
+        limitReached: true,
+      },
+    };
+    f.quota.all = [f.quota.active!];
+    const liveTable = renderHud(f).map(stripAnsi).join('\n');
+    assert.ok(liveTable.includes(t('status.limitReached')));
+
+    // Compact style also resets expired windows to 100%
+    f.config.display.quotaStyle = 'compact';
+    f.quota.active = {
+      ...f.quota.active!,
+      fiveHour: { ...f.quota.active!.fiveHour!, resetsAtMs: expiredAt },
+    };
+    f.quota.all = [f.quota.active!];
+    const compactLine = renderQuotaExtraLines(f).map(stripAnsi).join(' ');
+    assert.match(compactLine, /5h███/); // expired window resets to a full bar
+    assert.equal(compactLine.includes('░'), false);
+
+    // Helper semantics stay aligned with the renderer
+    assert.equal(isQuotaWindowExpired({ resetsAtMs: expiredAt }, f.now), true);
+    assert.equal(isQuotaWindowActive({ resetsAtMs: expiredAt }, f.now), false);
+    assert.equal(
+      isQuotaWindowLimitActive(
+        { remainingPercent: 0, limitReached: true, resetsAtMs: expiredAt },
+        f.now
+      ),
+      false
+    );
   });
 
   it('renderQuotaExtraLines renders aligned 2-column multi-provider table with CJK names and active pointer ▸', () => {
@@ -1023,17 +1096,17 @@ describe('src/render/**', () => {
     fmtFrame.config.display.hourCycle = 'h24';
     const abs24Part = stripAnsi(renderActiveUsageParts(fmtFrame, 'compact')[0] ?? '');
     assert.ok(abs24Part.includes(expected24));
-    assert.equal(abs24Part.includes('~4h38m'), false);
+    assert.equal(abs24Part.includes('~4h 38m'), false);
 
     fmtFrame.config.display.timeFormat = 'both';
     fmtFrame.config.display.hourCycle = 'h12';
     const both12Part = stripAnsi(renderActiveUsageParts(fmtFrame, 'compact')[0] ?? '');
-    assert.ok(both12Part.includes('~4h38m'));
+    assert.ok(both12Part.includes('~4h 38m'));
     assert.ok(both12Part.includes(expected12));
 
     fmtFrame.config.display.showResetLabel = false;
     const noResetPart = stripAnsi(renderActiveUsageParts(fmtFrame, 'compact')[0] ?? '');
-    assert.equal(noResetPart.includes('~4h38m'), false);
+    assert.equal(noResetPart.includes('~4h 38m'), false);
     assert.equal(noResetPart.includes(expected12), false);
 
     fmtFrame.config.display.usageCompact = true;
@@ -1282,25 +1355,46 @@ describe('src/render/**', () => {
         showDuration: true,
         sessionStartedAtMs: t0,
       });
-      // Within the first 59 seconds, countdown is still ceil(>60s / 60s) = 2m, duration floor(<60s / 60s) = 0m
+      // Window remaining <= 1h uses seconds; session elapsed < 1h also uses seconds
+      assert.equal(sigAt0, '120s|dur:0s');
       const sigAt30s = computeIdleMinuteSignature({
         snapshots: [snap],
         nowMs: t0 + 30_000,
         showDuration: true,
         sessionStartedAtMs: t0,
       });
-      assert.equal(sigAt0, '2|dur:0');
-      assert.equal(sigAt30s, sigAt0);
+      assert.equal(sigAt30s, '90s|dur:30s');
+      assert.notEqual(sigAt30s, sigAt0);
 
-      // At t0 + 61s, countdown drops to 1m and duration advances to 1m
       const sigAt61s = computeIdleMinuteSignature({
         snapshots: [snap],
         nowMs: t0 + 61_000,
         showDuration: true,
         sessionStartedAtMs: t0,
       });
-      assert.equal(sigAt61s, '1|dur:1');
-      assert.notEqual(sigAt61s, sigAt0);
+      assert.equal(sigAt61s, '59s|dur:61s');
+
+      // Window remaining > 1h uses minutes; session elapsed >= 1h also uses minutes
+      const weeklySnap: ProviderQuotaSnapshot = {
+        ...snap,
+        fiveHour: null,
+        weekly: {
+          id: '7d',
+          label: 'Wk',
+          remainingPercent: 50,
+          usedPercent: 50,
+          resetsAtMs: t0 + 2 * 3_600_000,
+        },
+      };
+      assert.equal(
+        computeIdleMinuteSignature({
+          snapshots: [weeklySnap],
+          nowMs: t0,
+          showDuration: true,
+          sessionStartedAtMs: t0 - 3_600_000,
+        }),
+        '120m|dur:60m'
+      );
 
       // Window expiry boundary check
       assert.equal(hasQuotaWindowJustExpired([snap], t0 + 118_000, t0 + 119_000), false);
@@ -1308,7 +1402,7 @@ describe('src/render/**', () => {
       assert.equal(hasQuotaWindowJustExpired([snap], t0 + 120_000, t0 + 121_000), false);
     });
 
-    it('HudUIController.tick re-renders once per minute when idle and immediately refreshes quota when window expires', () => {
+    it('HudUIController.tick re-renders on countdown boundary when idle and immediately refreshes quota when window expires', () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-ui-tick-'));
       try {
         const t0 = Date.now();
@@ -1317,8 +1411,10 @@ describe('src/render/**', () => {
           env: { HOME: tmpDir, PI_CODING_AGENT_DIR: tmpDir },
         });
         adapter.metrics.setModel({ provider: 'anthropic', modelId: 'claude-3-7-sonnet' });
+        // Disable duration so the signature only depends on the quota window
+        adapter.config.display.showDuration = false;
 
-        // Seed memoryCache with a window expiring at t0 + 65_000
+        // Seed memoryCache with a 2h window so the signature uses the minute tier
         const cachedSnap: ProviderQuotaSnapshot = {
           provider: 'anthropic',
           adapterId: 'anthropic',
@@ -1330,7 +1426,7 @@ describe('src/render/**', () => {
             label: '5h',
             remainingPercent: 0,
             usedPercent: 100,
-            resetsAtMs: t0 + 65_000,
+            resetsAtMs: t0 + 2 * 3_600_000,
           },
           weekly: null,
           monthly: null,
@@ -1362,30 +1458,28 @@ describe('src/render/**', () => {
         controller.requestRender(undefined, t0);
         const baselineRenders = renderCalls;
 
-        // Tick at t0 + 1s, t0 + 2s (still 2m left on countdown, 0m session duration) -> NO render
+        // Minute tier: ticks within the same minute must NOT re-render
         controller.tick(t0 + 1_000);
         controller.tick(t0 + 2_000);
         assert.equal(renderCalls, baselineRenders);
         assert.equal(refreshCalls, 0);
 
-        // Tick at t0 + 5_000 -> countdown crosses from 2m (65s) to 1m (60s) -> triggers 1 render!
-        controller.tick(t0 + 5_000);
+        // Tick at t0 + 60_000 -> remaining drops 120m -> 119m -> triggers 1 render
+        controller.tick(t0 + 60_000);
         assert.equal(renderCalls, baselineRenders + 1);
         assert.equal(refreshCalls, 0);
 
-        // Tick at t0 + 10_000 (still 1m left) -> NO extra render
-        controller.tick(t0 + 10_000);
+        // Still 119m within the next seconds -> NO extra render
+        controller.tick(t0 + 61_000);
         assert.equal(renderCalls, baselineRenders + 1);
 
-        // Tick at t0 + 64_000 -> session duration crosses 1m (dur:0 -> dur:1) -> renders once without quota refresh
-        controller.tick(t0 + 64_000);
-        assert.equal(renderCalls, baselineRenders + 2);
-        assert.equal(refreshCalls, 0);
-
-        // Tick across expiry boundary (t0 + 65_000) -> immediately refreshes quota and renders!
-        controller.tick(t0 + 65_000);
+        // Swap in a window that expires between the previous tick and the next one
+        cachedSnap.fiveHour!.resetsAtMs = t0 + 130_000;
+        const beforeExpiryRenders = renderCalls;
+        controller.tick(t0 + 120_000);
+        controller.tick(t0 + 131_000);
         assert.ok(refreshCalls >= 1, 'Expected refreshQuotaNow to be called when window expires');
-        assert.equal(renderCalls, baselineRenders + 3);
+        assert.ok(renderCalls > beforeExpiryRenders);
 
         controller.dispose();
       } finally {

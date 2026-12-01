@@ -2,11 +2,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.2";
+const VERSION = "0.1.3";
 const MIN_NODE_MAJOR = 22;
 const MIN_NODE_MINOR = 18;
 
@@ -33,7 +32,7 @@ const [
   { applyPreset, CONFIG_PRESETS },
   {
     findHudConfigWriteConflict, loadHudConfig, managedHudDataMarker, readManagedHudData,
-    recordManagedHudDataLinks, resolveHudPaths, resolveOmpPaths, saveHudConfig,
+    recordManagedHudDataLinks, resolveHomeDir, resolveHudPaths, resolveOmpPaths, saveHudConfig,
   },
 ] = await Promise.all([
   import(`${configDir}/presets.${configExt}`),
@@ -76,10 +75,7 @@ function ompProjectDirs(configName) {
 }
 
 function resolveTargetPaths(env = process.env) {
-  const homeDir =
-    (env.HOME && env.HOME.trim()) ||
-    (env.USERPROFILE && env.USERPROFILE.trim()) ||
-    os.homedir();
+  const homeDir = resolveHomeDir(env);
   const piPaths = resolveHudPaths("pi", env);
   const ompPaths = resolveHudPaths("omp", env);
   const { agentDir: piAgentDir } = piPaths;

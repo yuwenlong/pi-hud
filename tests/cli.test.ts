@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDefaultConfig } from '../src/config/defaults.ts';
+import { resolveHomeDir, resolveOmpPaths } from '../src/config/reader.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -69,15 +70,53 @@ function runCliResult(
   });
 }
 
+describe('resolveHomeDir', () => {
+  it('prefers USERPROFILE on win32 and HOME on POSIX, trimming blanks', () => {
+    assert.equal(
+      resolveHomeDir({ USERPROFILE: 'C:\\Users\\Alice', HOME: '/home/alice' }, 'win32'),
+      'C:\\Users\\Alice'
+    );
+    assert.equal(
+      resolveHomeDir({ USERPROFILE: '  C:\\Users\\Alice  ', HOME: '/home/alice' }, 'win32'),
+      'C:\\Users\\Alice'
+    );
+    assert.equal(
+      resolveHomeDir({ USERPROFILE: 'C:\\Users\\Alice', HOME: '/home/alice' }, 'linux'),
+      '/home/alice'
+    );
+    assert.equal(
+      resolveHomeDir({ USERPROFILE: 'C:\\Users\\Alice', HOME: '   ' }, 'linux'),
+      'C:\\Users\\Alice'
+    );
+    // 两者皆空时回落 os.homedir()
+    assert.equal(resolveHomeDir({}, 'linux').length > 0, true);
+  });
+
+  it('trims PI_CONFIG_DIR and compares PI_CODING_AGENT_DIR with legacy profile path after normalization', () => {
+    const env: NodeJS.ProcessEnv = { HOME: '/home/alice', PI_CONFIG_DIR: '  .myomp  ' };
+    assert.equal(resolveOmpPaths(env).configName, '.myomp');
+    assert.equal(resolveOmpPaths(env).configRoot, path.join('/home/alice', '.myomp'));
+
+    const normalized = resolveOmpPaths({
+      HOME: '/home/alice',
+      PI_CONFIG_DIR: ' .myomp ',
+      PI_PROFILE: 'work',
+      PI_CODING_AGENT_DIR: '/home/alice/.myomp/profiles/work/../work/agent',
+    });
+    // 规范化后与 legacy profile agent 相同 -> 不当作 nativeAgent 覆盖
+    assert.equal(normalized.nativeAgent, path.join('/home/alice', '.myomp', 'profiles', 'work', 'agent'));
+  });
+});
+
 describe('bin/pi-hud.mjs CLI', () => {
-  it('outputs version 0.1.2 and help message with install/uninstall/doctor/config', () => {
+  it('outputs version 0.1.3 and help message with install/uninstall/doctor/config', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-hud-cli-test-'));
     try {
       const verOut = runCli(['--version'], tmpHome).trim();
-      assert.equal(verOut, '0.1.2');
+      assert.equal(verOut, '0.1.3');
 
       const shortVerOut = runCli(['-V'], tmpHome).trim();
-      assert.equal(shortVerOut, '0.1.2');
+      assert.equal(shortVerOut, '0.1.3');
 
       const helpOut = runCli(['--help'], tmpHome);
       assert.match(helpOut, /install/);
@@ -164,7 +203,7 @@ describe('bin/pi-hud.mjs CLI', () => {
         DEEPSEEK_API_KEY: 'sk-deepseek-super-secret-value',
       });
       const doctorJson = JSON.parse(doctorRaw);
-      assert.equal(doctorJson.version, '0.1.2');
+      assert.equal(doctorJson.version, '0.1.3');
       assert.equal(doctorJson.targets.pi.extensionLink.installed, true);
       assert.equal(doctorJson.targets.omp.extensionLink.installed, true);
       assert.equal(doctorJson.targets.pi.coexistence.tokenStats, true);

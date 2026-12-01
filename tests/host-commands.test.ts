@@ -17,8 +17,10 @@ import piHudExtension, {
   type HudExtensionContext,
   type HudFooterDataProvider,
 } from '../index.ts';
-import { detectCapabilities } from '../src/host/detect.ts';
+import { detectCapabilities, detectHostKind } from '../src/host/detect.ts';
 import type { HudCommandDefinition } from '../src/host/sdk-types.ts';
+import { safeHyperlink } from '../src/utils/hyperlinks.ts';
+import { sanitizeDisplayText } from '../src/utils/sanitize.ts';
 
 interface TempEnv {
   tmpDir: string;
@@ -86,6 +88,60 @@ describe('Stage 2B: HudSessionAdapter, HudUIController, /hud Command & Entrypoin
       const fn = cleanups.pop();
       fn?.();
     }
+  });
+
+  it('detectHostKind prefers a real setFooter over OMP env vars and treats shorthand no-op methods as noop', () => {
+    const ompEnv: NodeJS.ProcessEnv = { OMP_AGENT_DIR: '/tmp/omp-agent' };
+    const realFooterCtx: HudExtensionContext = {
+      ui: {
+        setFooter(_factory) {
+          if (typeof _factory === 'function') return;
+        },
+      },
+    };
+    const shorthandNoopCtx: HudExtensionContext = { ui: { setFooter() {} } };
+    const classNoopCtx: HudExtensionContext = {
+      ui: { setFooter: new (class { setFooter() {} })().setFooter },
+    };
+
+    assert.equal(detectHostKind(undefined, realFooterCtx, ompEnv), 'pi');
+    assert.equal(detectHostKind(undefined, realFooterCtx, { ...ompEnv, OMP_HOME: '/tmp/omp-home' }), 'pi');
+    assert.equal(detectHostKind(undefined, shorthandNoopCtx, ompEnv), 'omp');
+    assert.equal(detectHostKind(undefined, classNoopCtx, ompEnv), 'omp');
+    // 显式覆盖仍保持最高优先级
+    assert.equal(detectHostKind(undefined, realFooterCtx, { ...ompEnv, PI_HUD_HOST: 'omp' }), 'omp');
+    assert.equal(detectHostKind(undefined, shorthandNoopCtx, { PI_HUD_HOST: 'pi' }), 'pi');
+    // 无 setFooter 时环境变量猜测仍生效
+    assert.equal(detectHostKind(undefined, undefined, ompEnv), 'omp');
+  });
+
+  it('sanitizeDisplayText strips bidi/invisible marks while preserving emoji ZWJ sequences', () => {
+    assert.equal(sanitizeDisplayText('a\u{061c}b'), 'ab');
+    assert.equal(sanitizeDisplayText('a\u{200e}b\u{200f}c'), 'abc');
+    assert.equal(sanitizeDisplayText('a\u{202e}b\u{202c}'), 'ab');
+    assert.equal(sanitizeDisplayText('a\u{2066}b\u{2069}c'), 'abc');
+    assert.equal(sanitizeDisplayText('a\u{200b}b\u{feff}c'), 'abc');
+    assert.equal(sanitizeDisplayText('a\x1b]8;;https://x\x07b'), 'ab');
+    assert.equal(sanitizeDisplayText('👨\u{200d}👩\u{200d}👧'), '👨\u{200d}👩\u{200d}👧');
+  });
+
+  it('safeHyperlink rejects non-whitelisted protocols and scheme smuggling via control/Bidi chars', () => {
+    for (const uri of [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'ftp://example.com/x',
+      'vbscript:msgbox(1)',
+      'java\u{200b}script:alert(1)',
+      'java\nscript:alert(1)',
+      'not a url',
+    ]) {
+      const out = safeHyperlink(uri, 'click', true);
+      assert.equal(out, 'click');
+      assert.equal(out.includes('\x1b]8;;'), false);
+    }
+
+    const fileLink = safeHyperlink('file:///tmp/a.txt', 'a.txt', true);
+    assert.equal(fileLink, '\x1b]8;;file:///tmp/a.txt\x07a.txt\x1b]8;;\x07');
   });
 
   it('exports piHubExtension and piHudExtension as aliases of the default extension', async () => {

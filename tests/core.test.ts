@@ -23,7 +23,12 @@ import {
 } from '../src/i18n/index.ts';
 import { stripAnsi, truncateToWidth, visibleWidth } from '../src/render/ansi.ts';
 import { quotaBar, remainingQuotaBar, resolveAnsi } from '../src/render/colors.ts';
-import { formatEffortGlyph, formatResetTime, truncateTwoDecimals } from '../src/utils/format.ts';
+import {
+  formatEffortGlyph,
+  formatResetCountdown,
+  formatResetTime,
+  truncateTwoDecimals,
+} from '../src/utils/format.ts';
 import { safeHyperlink } from '../src/utils/hyperlinks.ts';
 
 describe('host/detect', () => {
@@ -399,7 +404,7 @@ describe('render/ansi, utils/format, render/colors, utils/hyperlinks', () => {
 
     assert.equal(
       formatResetTime(resetAtMs, { nowMs, timeFormat: 'relative', prefixRelative: true }),
-      '~4h38m'
+      '~4h 38m'
     );
     assert.equal(
       formatResetTime(resetAtMs, { nowMs, timeFormat: 'absolute', hourCycle: 'h24' }),
@@ -416,8 +421,38 @@ describe('render/ansi, utils/format, render/colors, utils/hyperlinks', () => {
         hourCycle: 'h24',
         prefixRelative: true,
       }),
-      `~4h38m (${expected24})`
+      `~4h 38m (${expected24})`
     );
+  });
+
+  it('formats reset countdown with three-tier precision and empty string once expired', () => {
+    const now = 1_760_000_000_000;
+    // <1h: second-level precision
+    assert.equal(formatResetCountdown(now + 42_000, now), '42s');
+    assert.equal(formatResetCountdown(now + 59_000, now), '59s');
+    assert.equal(formatResetCountdown(now + 59 * 60_000 + 42_000, now), '59m 42s');
+    assert.equal(formatResetCountdown(now + 60_000, now), '1m 0s');
+    // ceil keeps the countdown monotonic (never ticks backwards)
+    assert.equal(formatResetCountdown(now + 60_999, now), '1m 1s');
+    assert.equal(formatResetCountdown(now + 61_001, now), '1m 2s');
+    // 1h ~ 24h: hours + minutes
+    assert.equal(formatResetCountdown(now + 3_600_000, now), '1h');
+    assert.equal(formatResetCountdown(now + 2 * 3_600_000 + 11 * 60_000, now), '2h 11m');
+    // >=24h: days + hours (+ minutes only when non-zero)
+    assert.equal(formatResetCountdown(now + ((6 * 24 + 18) * 60 + 3) * 60_000, now), '6d 18h 3m');
+    assert.equal(formatResetCountdown(now + (6 * 24 + 18) * 3_600_000, now), '6d 18h');
+    assert.equal(formatResetCountdown(now + 7 * 86_400_000 + 5 * 60_000, now), '7d 0h 5m');
+    assert.equal(formatResetCountdown(now + 7 * 86_400_000, now), '7d');
+    // expired => empty string, and relative mode must not emit empty parentheses
+    assert.equal(formatResetCountdown(now, now), '');
+    assert.equal(formatResetCountdown(now - 1_000, now), '');
+    assert.equal(
+      formatResetTime(now - 1_000, { nowMs: now, timeFormat: 'relative', prefixRelative: true }),
+      ''
+    );
+    const abs = formatResetTime(now - 1_000, { nowMs: now, timeFormat: 'both', hourCycle: 'h24' });
+    assert.equal(abs.includes('()'), false);
+    assert.equal(abs.includes('~ ('), false);
   });
 
   it('formats effort glyphs properly', () => {
@@ -460,4 +495,6 @@ describe('render/ansi, utils/format, render/colors, utils/hyperlinks', () => {
     const fileLink = safeHyperlink('file:///tmp/test.txt', 'test.txt', true);
     assert.ok(fileLink.startsWith('\x1b]8;;file:///tmp/test.txt\x07'));
   });
+
+
 });

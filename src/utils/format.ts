@@ -111,23 +111,33 @@ export function formatResetCountdown(
 
   const diffMs = targetMs - nowMs;
   if (diffMs <= 0) {
-    return '0m';
+    return '';
+  }
+
+  // 三级动态精度（对齐 agy-hud）：<1h 秒级、1h~24h 小时+分钟、>=24h 天+小时+分钟；统一 Math.ceil 保证单调向上不跳回
+  const totalSeconds = Math.ceil(diffMs / 1000);
+  if (totalSeconds < 3600) {
+    if (totalSeconds < 60) {
+      return `${totalSeconds}s`;
+    }
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${mins}m ${secs}s`;
   }
 
   const totalMinutes = Math.ceil(diffMs / 60_000);
-  if (totalMinutes < 60) {
-    return `${totalMinutes}m`;
-  }
-
-  const totalHours = Math.floor(totalMinutes / 60);
+  const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  if (totalHours < 24) {
-    return minutes > 0 ? `${totalHours}h${minutes}m` : `${totalHours}h`;
+  if (hours < 24) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
   }
 
-  const days = Math.floor(totalHours / 24);
-  const hours = totalHours % 24;
-  return hours > 0 ? `${days}d${hours}h` : `${days}d`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  if (remHours === 0) {
+    return minutes > 0 ? `${days}d 0h ${minutes}m` : `${days}d`;
+  }
+  return minutes > 0 ? `${days}d ${remHours}h ${minutes}m` : `${days}d ${remHours}h`;
 }
 
 export function formatClockTime(

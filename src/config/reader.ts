@@ -41,6 +41,16 @@ const VALID_ELEMENTS = new Set<HudElement>([
   'extensionStatuses',
 ]);
 
+export function resolveHomeDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): string {
+  const preferred = platform === 'win32'
+    ? env.USERPROFILE?.trim() || env.HOME?.trim()
+    : env.HOME?.trim() || env.USERPROFILE?.trim();
+  return preferred || os.homedir();
+}
+
 function resolvePiAgentDir(homeDir: string, env: NodeJS.ProcessEnv): string {
   if (env.PI_CODING_AGENT_DIR?.trim()) {
     return path.resolve(env.PI_CODING_AGENT_DIR.trim());
@@ -57,16 +67,17 @@ function ompProfile(value: string | undefined): string | undefined {
 }
 
 export function resolveOmpPaths(env: NodeJS.ProcessEnv = process.env) {
-  const homeDir = env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir();
-  const configName = env.PI_CONFIG_DIR || '.omp';
+  const homeDir = resolveHomeDir(env);
+  const configName = env.PI_CONFIG_DIR?.trim() || '.omp';
   const ompHome = path.join(homeDir, configName);
   const profile = ompProfile(env.OMP_PROFILE ?? env.PI_PROFILE);
   const legacyProfile = ompProfile(env.PI_PROFILE);
   const configRoot = profile ? path.join(ompHome, 'profiles', profile) : ompHome;
   const defaultAgent = path.join(configRoot, 'agent');
   const legacyAgent = legacyProfile && path.join(ompHome, 'profiles', legacyProfile, 'agent');
-  const nativeOverride = env.PI_CODING_AGENT_DIR;
-  const nativeAgent = !profile && nativeOverride && nativeOverride !== legacyAgent
+  const nativeOverride = env.PI_CODING_AGENT_DIR?.trim();
+  const nativeAgent = !profile && nativeOverride &&
+    (!legacyAgent || path.resolve(nativeOverride) !== path.resolve(legacyAgent))
     ? path.resolve(nativeOverride) : defaultAgent;
 
   const xdgRoot = env.XDG_DATA_HOME && path.join(env.XDG_DATA_HOME, 'omp');
@@ -92,7 +103,7 @@ export function resolveHudPaths(
   env: NodeJS.ProcessEnv = process.env,
   cwd?: string
 ): HudPaths {
-  const homeDir = env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir();
+  const homeDir = resolveHomeDir(env);
   const piAgentDir = resolvePiAgentDir(homeDir, env);
   const ompAgentDir = resolveOmpPaths(env).agentDir;
   const agentDir = hostKind === 'omp' ? ompAgentDir : piAgentDir;

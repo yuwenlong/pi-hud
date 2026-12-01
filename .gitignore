@@ -2,6 +2,7 @@ node_modules/
 /dist/
 data/
 .pi-hud-test/
+/ai-tasks/
 *.log
 .DS_Store
 coverage/

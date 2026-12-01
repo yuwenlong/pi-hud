@@ -1,5 +1,6 @@
 import { t } from '../i18n/index.ts';
 import { resolveQuotaAdapter } from '../quota/providers.ts';
+import { isQuotaWindowExpired, isQuotaWindowLimitActive } from '../quota/types.ts';
 import {
   formatResetTime,
   formatTokens,
@@ -67,6 +68,14 @@ function classifyWindowSlot(win: RenderQuotaWindow): 'fiveHour' | 'weekly' | 'mo
   }
 
   return 'fiveHour';
+}
+
+/**
+ * 过期窗口视觉复位：按 100% 剩余显示并清空倒计时，避免展示已失效周期的 0% 与过期重置时间
+ */
+function displayWindow(win: RenderQuotaWindow, nowMs: number): RenderQuotaWindow {
+  if (!isQuotaWindowExpired(win, nowMs)) return win;
+  return { ...win, remainingPercent: 100, usedPercent: 0, resetsAtMs: null, limitReached: false };
 }
 
 function stripProviderPrefix(modelId: string): string {
@@ -157,10 +166,11 @@ export function selectActiveModelWindows(
 }
 
 function formatWindowInline(
-  win: RenderQuotaWindow,
+  winInput: RenderQuotaWindow,
   f: HudRenderFrame,
   barWidth = 6
 ): string {
+  const win = displayWindow(winInput, f.now);
   const colors = f.config.colors;
   const compact = f.config.display.usageCompact;
   const winLabel = sanitizeDisplayText(win.label || win.id);
@@ -311,8 +321,8 @@ export function renderActiveUsageParts(
   ) {
     if (active) {
       const { fiveHour, weekly, monthly } = selectActiveModelWindows(active, f.model.id);
-      const anyLimitReached = [fiveHour, weekly, monthly].some(
-        (w) => w && (w.limitReached || w.remainingPercent <= 0)
+      const anyLimitReached = [fiveHour, weekly, monthly].some((w) =>
+        isQuotaWindowLimitActive(w, f.now)
       );
       if (anyLimitReached) {
         return [`${critical(`⚠ ${t('status.limitReached')}`, colors)}`];
@@ -547,8 +557,8 @@ function formatTableCell(
     : timeFormat === 'both'
       ? colWidth <= 34
         ? 8
-        : 14
-      : 6;
+        : 15
+      : 7;
 
   const calcRightWidth = (b: number, r: number): number =>
     (b > 0 ? 1 + b : 0) + (1 + pctWidth) + (r > 0 ? 1 + r : 0);
@@ -565,7 +575,7 @@ function formatTableCell(
   const paddedName = padToWidth(cell.name, nameTargetWidth);
   const coloredName = cell.isActive ? cyan(paddedName) : paddedName;
 
-  const win = cell.window!;
+  const win = displayWindow(cell.window!, f.now);
   const barPart =
     barCells > 0
       ? ` ${remainingQuotaBar(win.remainingPercent, win.usedPercent, barCells, colors, f.unicode)}`
@@ -630,7 +640,8 @@ function renderCompactSummaryLine(f: HudRenderFrame): string | null {
     const titleColored = isActive ? cyan(title) : label(title, colors);
 
     const sub: string[] = [];
-    const renderCompactBar = (win: RenderQuotaWindow, fallbackTag: string): string => {
+    const renderCompactBar = (winInput: RenderQuotaWindow, fallbackTag: string): string => {
+      const win = displayWindow(winInput, f.now);
       const tag = sanitizeDisplayText(win.label || fallbackTag);
       if (f.config.display.usageCompact || !f.config.display.usageBarEnabled) {
         const val = truncateTwoDecimals(

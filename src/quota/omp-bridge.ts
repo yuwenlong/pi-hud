@@ -96,11 +96,13 @@ function extractRemainingPercent(amountNode: Record<string, unknown> | null): nu
 /**
  * 将 omp 原生 authStorage.usage.reports() 返回的 UsageReport[] 无损转换为 ProviderQuotaSnapshot[]
  */
-export function convertOmpUsageReports(reports: unknown[]): ProviderQuotaSnapshot[] {
+export function convertOmpUsageReports(
+  reports: unknown[],
+  nowMs: number = Date.now()
+): ProviderQuotaSnapshot[] {
   if (!Array.isArray(reports)) return [];
 
   const snapshots: ProviderQuotaSnapshot[] = [];
-  const nowMs = Date.now();
 
   for (const rawReport of reports) {
     const report = asRecord(rawReport);

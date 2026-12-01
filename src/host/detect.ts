@@ -9,12 +9,9 @@ function isNoopFunction(fn: unknown): boolean {
   if (typeof fn !== 'function') {
     return true;
   }
-  const src = Function.prototype.toString.call(fn).replace(/\s+/g, ' ').trim();
-  return (
-    src.includes('=> {}') ||
-    src.includes('=>{}') ||
-    src.endsWith('{}') && /function\s*\w*\s*\([^)]*\)\s*\{\}/.test(src)
-  );
+  // 去掉全部空白后，空体只可能是 `...(){}` / `...=>{}`（含对象/类简写方法与 async 箭头）
+  const src = Function.prototype.toString.call(fn).replace(/\s+/g, '');
+  return /(?:[)>])\{\}$/.test(src);
 }
 
 export function detectHostKind(
@@ -31,7 +28,14 @@ export function detectHostKind(
     return 'omp';
   }
 
-  if (env.OMP_AGENT_DIR || env.OMP_HOME) {
+  // 真实 setFooter 是宿主能力，优先于 OMP_AGENT_DIR/OMP_HOME 这类环境变量猜测
+  const setFooter = ctx?.ui?.setFooter;
+  const hasSetFooter = typeof setFooter === 'function';
+  if (hasSetFooter && !isNoopFunction(setFooter)) {
+    return 'pi';
+  }
+
+  if (env.OMP_AGENT_DIR?.trim() || env.OMP_HOME?.trim()) {
     return 'omp';
   }
 
@@ -41,11 +45,7 @@ export function detectHostKind(
     return 'omp';
   }
 
-  if (ctx?.ui?.setFooter && !isNoopFunction(ctx.ui.setFooter)) {
-    return 'pi';
-  }
-
-  if (env.PI_CODING_AGENT_DIR) {
+  if (env.PI_CODING_AGENT_DIR?.trim()) {
     return 'pi';
   }
 
@@ -53,7 +53,7 @@ export function detectHostKind(
     return 'pi';
   }
 
-  if (ctx?.ui?.setFooter && isNoopFunction(ctx.ui.setFooter)) {
+  if (hasSetFooter) {
     return 'omp';
   }
 

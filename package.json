@@ -1,6 +1,6 @@
 {
   "name": "pi-hud",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Real-time multi-model HUD statusline and quota monitor for pi coding agent and Oh My Pi (omp)",
   "type": "module",
   "main": "index.ts",

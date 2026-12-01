@@ -28,6 +28,9 @@ import {
 } from '../src/quota/providers.ts';
 import {
   createQuotaWindow,
+  isQuotaWindowActive,
+  isQuotaWindowExpired,
+  isQuotaWindowLimitActive,
   sanitizeQuotaError,
   type ModelScopedQuota,
   type ProviderQuotaSnapshot,
@@ -322,6 +325,82 @@ describe('quota/providers, quota/omp-bridge & quota/engine', () => {
     assert.equal(snapshots[0]?.source, 'omp-native');
     assert.equal(snapshots[0]?.fiveHour?.remainingPercent, 65);
     assert.equal(snapshots[0]?.weekly?.remainingPercent, 80);
+  });
+
+  it('never resurrects expired windows and anchors full-quota reset time', () => {
+    const now = 1_760_000_000_000;
+    const resetAt = now + 5 * 3600_000;
+
+    const expiredZero = createQuotaWindow({
+      id: '5h',
+      label: '5h',
+      remainingPercent: 0,
+      resetsAtMs: now - 1_000,
+    });
+    const livePartial = createQuotaWindow({
+      id: '5h',
+      label: '5h',
+      remainingPercent: 40,
+      resetsAtMs: resetAt,
+    });
+
+    // Missing incoming must not resurrect an expired 0% window
+    assert.equal(mergeQuotaWindowMonotonic(expiredZero, null, now - 10_000, now), null);
+    // Live existing window is kept when incoming is missing
+    assert.equal(mergeQuotaWindowMonotonic(livePartial, null, now - 10_000, now), livePartial);
+    // Existing expired at incoming fetch time => adopt incoming
+    assert.equal(
+      mergeQuotaWindowMonotonic(expiredZero, livePartial, now - 10_000, now)?.remainingPercent,
+      40
+    );
+
+    // Full-quota anchor: keep the earlier legal future reset time regardless of arrival order
+    const earlyFull = createQuotaWindow({
+      id: '5h',
+      label: '5h',
+      remainingPercent: 100,
+      resetsAtMs: resetAt,
+    });
+    const laterFull = createQuotaWindow({
+      id: '5h',
+      label: '5h',
+      remainingPercent: 100,
+      resetsAtMs: resetAt + 10 * 60_000,
+    });
+    const forward = mergeQuotaWindowMonotonic(earlyFull, laterFull, now - 1_000, now);
+    assert.equal(forward?.remainingPercent, 100);
+    assert.equal(forward?.resetsAtMs, resetAt);
+    const backward = mergeQuotaWindowMonotonic(laterFull, earlyFull, now - 1_000, now);
+    assert.equal(backward?.resetsAtMs, resetAt);
+  });
+
+  it('classifies expired / active / limit-active quota windows consistently', () => {
+    const now = 1_760_000_000_000;
+    assert.equal(isQuotaWindowExpired({ resetsAtMs: null }, now), false);
+    assert.equal(isQuotaWindowExpired({ resetsAtMs: now + 1 }, now), false);
+    assert.equal(isQuotaWindowExpired({ resetsAtMs: now }, now), true);
+    assert.equal(isQuotaWindowExpired({}, now), false);
+
+    assert.equal(isQuotaWindowActive(null, now), false);
+    assert.equal(isQuotaWindowActive({ resetsAtMs: now + 1 }, now), true);
+    assert.equal(isQuotaWindowActive({ resetsAtMs: now - 1 }, now), false);
+
+    assert.equal(
+      isQuotaWindowLimitActive({ remainingPercent: 0, resetsAtMs: now - 1 }, now),
+      false
+    );
+    assert.equal(
+      isQuotaWindowLimitActive({ remainingPercent: 0, resetsAtMs: now + 1 }, now),
+      true
+    );
+    assert.equal(
+      isQuotaWindowLimitActive(
+        { remainingPercent: 55, limitReached: true, resetsAtMs: null },
+        now
+      ),
+      true
+    );
+    assert.equal(isQuotaWindowLimitActive({ remainingPercent: 55 }, now), false);
   });
 
   it('enforces monotonic quota window merging and writes zero secrets to disk cache', async () => {

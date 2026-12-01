@@ -80,6 +80,46 @@ export function truncateTwoDecimals(value: number): number {
 }
 
 /**
+ * 判断配额窗口是否已过期（无 resetsAtMs 视为永不过期）。
+ * 显式传入 nowMs 而非内部取 Date.now()，便于渲染与合并逻辑注入统一时钟并保持可测试。
+ */
+export function isQuotaWindowExpired(
+  win: { resetsAtMs?: number | null } | null | undefined,
+  nowMs: number
+): boolean {
+  if (!win) return true;
+  return (
+    typeof win.resetsAtMs === 'number' &&
+    Number.isFinite(win.resetsAtMs) &&
+    win.resetsAtMs <= nowMs
+  );
+}
+
+/**
+ * 窗口存在且未过期
+ */
+export function isQuotaWindowActive(
+  win: { resetsAtMs?: number | null } | null | undefined,
+  nowMs: number
+): boolean {
+  return !isQuotaWindowExpired(win, nowMs);
+}
+
+/**
+ * 窗口是否处于活跃限流状态：未过期且（limitReached 或剩余为 0）
+ */
+export function isQuotaWindowLimitActive(
+  win:
+    | { remainingPercent: number; limitReached?: boolean; resetsAtMs?: number | null }
+    | null
+    | undefined,
+  nowMs: number
+): boolean {
+  if (!win || isQuotaWindowExpired(win, nowMs)) return false;
+  return Boolean(win.limitReached) || win.remainingPercent <= 0;
+}
+
+/**
  * 将任意时间戳（秒、毫秒或 ISO 日期字符串）归一化为毫秒时间戳
  */
 export function normalizeTimestampMs(raw: unknown): number | null {

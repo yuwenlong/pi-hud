@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { convertOmpUsageReports } from './omp-bridge.ts';
+import { resolveHomeDir } from '../config/reader.ts';
 import {
   fetchProviderQuota,
   formatProviderDisplayName,
@@ -17,6 +17,7 @@ import {
   type QuotaFetchCredential,
   type QuotaFetchOptions,
   type QuotaWindow,
+  isQuotaWindowExpired,
 } from './types.ts';
 
 const CONFIG_FILE_CACHE_TTL_MS = 5_000;
@@ -116,6 +117,8 @@ export function hasExpiredWindowSinceLastFetch(
 /**
  * 跨进程防额度倒退合并逻辑：
  * - 若旧窗口已在新快照拉取时过期，直接采用新拉取的 incoming，绝不用已过期的旧周期 0% 压制新周期配额
+ * - incoming 缺失时，已过期的旧窗口返回 null（绝不复活过期窗口），未过期则保留
+ * - 满配额锚定：双方 remainingPercent >= 100 且重置时间均在未来时保留更早的重置时间，避免服务端逐次前移导致倒计时永不收敛
  * - 同重置周期（resetsAtMs 相差 60s 以内或均为空且时间接近）取更低的 remainingPercent
  * - 新重置周期（resetsAtMs 显著延后）取最新 fetchedAtMs 的窗口
  */
@@ -126,17 +129,31 @@ export function mergeQuotaWindowMonotonic(
   incomingFetchedAtMs: number
 ): QuotaWindow | null {
   if (!existing) return incoming;
-  if (!incoming) return existing;
+  if (!incoming) {
+    return isQuotaWindowExpired(existing, incomingFetchedAtMs) ? null : existing;
+  }
 
   const eReset = existing.resetsAtMs;
   const iReset = incoming.resetsAtMs;
 
   if (
-    eReset !== null &&
-    eReset <= incomingFetchedAtMs &&
-    incomingFetchedAtMs > existingFetchedAtMs
+    isQuotaWindowExpired(existing, incomingFetchedAtMs) &&
+    incomingFetchedAtMs >= existingFetchedAtMs
   ) {
     return incoming;
+  }
+
+  // 满配额锚定：保留更早的合法未来重置时间，防止重置时间逐次前移
+  if (
+    existing.remainingPercent >= 100 &&
+    incoming.remainingPercent >= 100 &&
+    eReset !== null &&
+    iReset !== null &&
+    eReset > incomingFetchedAtMs &&
+    iReset > incomingFetchedAtMs
+  ) {
+    const anchoredReset = Math.min(eReset, iReset);
+    return anchoredReset === iReset ? incoming : { ...incoming, resetsAtMs: anchoredReset };
   }
 
   if (eReset !== null && iReset !== null) {
@@ -350,7 +367,7 @@ export class QuotaEngine {
       options.agentDir ??
       options.env?.PI_CODING_AGENT_DIR ??
       process.env.PI_CODING_AGENT_DIR ??
-      path.join(os.homedir(), '.pi', 'agent');
+      path.join(resolveHomeDir(options.env ?? process.env), '.pi', 'agent');
     this.cacheFilePath =
       options.cacheFilePath ?? path.join(this.agentDir, 'pi-hud-quota-cache.json');
     this.ttlMs = options.ttlMs ?? 30_000;
@@ -817,7 +834,7 @@ export class QuotaEngine {
   }
 
   private applyOmpReportsArray(rawReports: unknown[], notify = false): void {
-    const converted = convertOmpUsageReports(rawReports);
+    const converted = convertOmpUsageReports(rawReports, Date.now());
     if (converted.length === 0) return;
 
     const prevSnapshots = new Map<string, ProviderQuotaSnapshot | undefined>();

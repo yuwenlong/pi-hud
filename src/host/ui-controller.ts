@@ -62,6 +62,8 @@ export function hasQuotaWindowJustExpired(
   return false;
 }
 
+const ONE_HOUR_MS = 3_600_000;
+
 export function computeIdleMinuteSignature(params: {
   snapshots: ReadonlyArray<ProviderQuotaSnapshot | null | undefined>;
   nowMs: number;
@@ -69,16 +71,26 @@ export function computeIdleMinuteSignature(params: {
   sessionStartedAtMs?: number;
 }): string {
   const { snapshots, nowMs, showDuration, sessionStartedAtMs } = params;
-  const resetMinuteParts = collectQuotaResetTimestamps(snapshots).map((resetsAtMs) =>
-    String(Math.ceil(Math.max(0, resetsAtMs - nowMs) / 60_000))
-  );
-  const durationPart =
+  // 三级精度：剩余 <=1h 用秒（倒计时按秒展示），>1h 用分钟；会话耗时 <1h 用秒，>=1h 用分钟
+  const resetParts = collectQuotaResetTimestamps(snapshots).map((resetsAtMs) => {
+    const remainingMs = Math.max(0, resetsAtMs - nowMs);
+    return remainingMs <= ONE_HOUR_MS
+      ? `${Math.ceil(remainingMs / 1_000)}s`
+      : `${Math.ceil(remainingMs / 60_000)}m`;
+  });
+  let durationPart = '';
+  if (
     showDuration &&
     typeof sessionStartedAtMs === 'number' &&
     Number.isFinite(sessionStartedAtMs)
-      ? `|dur:${Math.floor(Math.max(0, nowMs - sessionStartedAtMs) / 60_000)}`
-      : '';
-  return `${resetMinuteParts.join(',')}${durationPart}`;
+  ) {
+    const elapsedMs = Math.max(0, nowMs - sessionStartedAtMs);
+    durationPart =
+      elapsedMs < ONE_HOUR_MS
+        ? `|dur:${Math.floor(elapsedMs / 1_000)}s`
+        : `|dur:${Math.floor(elapsedMs / 60_000)}m`;
+  }
+  return `${resetParts.join(',')}${durationPart}`;
 }
 
 export class HudUIController {
@@ -86,8 +98,8 @@ export class HudUIController {
   private latestCtx: HudExtensionContext | undefined;
   private activeTui: HudTUI | undefined;
   private mountedPlacement: 'footer' | 'widget' | null = null;
-  private tickTimer: ReturnType<typeof setInterval> | null = null;
-  private quotaTimer: ReturnType<typeof setInterval> | null = null;
+  private tickTimer: ReturnType<typeof setTimeout> | null = null;
+  private quotaTimer: ReturnType<typeof setTimeout> | null = null;
   private currentQuotaIntervalMs = 30_000;
   private wasCacheWarm = false;
   private lastIdleMinuteSignature = '';
@@ -478,26 +490,41 @@ export class HudUIController {
     safeRegister('session_stop');
   }
 
-  private ensureTimers(): void {
+  /**
+   * 对齐边界调度：整秒/整分边界 +20ms 余量，避免 setInterval 漂移导致秒级倒计时跳秒或卡顿
+   */
+  private scheduleAtBoundary(boundaryMs: number, task: () => void): ReturnType<typeof setTimeout> {
+    const delay = Math.max(0, boundaryMs - (Date.now() % boundaryMs)) + 20;
+    const timer = setTimeout(() => {
+      task();
+    }, delay);
+    timer.unref?.();
+    return timer;
+  }
+
+  private scheduleTick(): void {
     if (this.disposed) return;
-
-    if (!this.tickTimer) {
-      this.tickTimer = setInterval(() => {
+    this.tickTimer = this.scheduleAtBoundary(1_000, () => {
+      this.tickTimer = null;
+      if (this.disposed) return;
+      try {
         this.tick();
-      }, 1_000);
-      this.tickTimer.unref?.();
-    }
-
-    const rawInterval = Number(this.adapter.config.quotaRefreshIntervalMs) || 30_000;
-    const desiredIntervalMs = Math.max(5_000, rawInterval);
-
-    if (!this.quotaTimer || this.currentQuotaIntervalMs !== desiredIntervalMs) {
-      if (this.quotaTimer) {
-        clearInterval(this.quotaTimer);
+      } catch {
+        // 单次渲染异常不能让秒级刷新永久停摆，吞掉后继续排下一轮
       }
-      this.currentQuotaIntervalMs = desiredIntervalMs;
-      this.quotaTimer = setInterval(() => {
-        if (this.disposed || this.adapter.hidden) return;
+      this.scheduleTick();
+    });
+  }
+
+  private scheduleQuotaRefresh(intervalMs: number): void {
+    if (this.disposed) return;
+    this.quotaTimer = this.scheduleAtBoundary(intervalMs, () => {
+      this.quotaTimer = null;
+      if (this.disposed || this.adapter.hidden) {
+        this.scheduleQuotaRefresh(intervalMs);
+        return;
+      }
+      try {
         const snap = this.adapter.metrics.getSnapshot();
         if (snap.model.provider && snap.model.provider !== 'unknown') {
           this.adapter.quotaEngine.getSnapshot(
@@ -509,8 +536,29 @@ export class HudUIController {
         if (quotaStyle === 'table' || quotaStyle === 'compact') {
           this.adapter.quotaEngine.getAllConfiguredSnapshots();
         }
-      }, desiredIntervalMs);
-      this.quotaTimer.unref?.();
+      } catch {
+        // 与 tick 同理：一次配额刷新失败不应终止后续调度
+      }
+      this.scheduleQuotaRefresh(intervalMs);
+    });
+  }
+
+  private ensureTimers(): void {
+    if (this.disposed) return;
+
+    if (!this.tickTimer) {
+      this.scheduleTick();
+    }
+
+    const rawInterval = Number(this.adapter.config.quotaRefreshIntervalMs) || 30_000;
+    const desiredIntervalMs = Math.max(5_000, rawInterval);
+
+    if (!this.quotaTimer || this.currentQuotaIntervalMs !== desiredIntervalMs) {
+      if (this.quotaTimer) {
+        clearTimeout(this.quotaTimer);
+      }
+      this.currentQuotaIntervalMs = desiredIntervalMs;
+      this.scheduleQuotaRefresh(desiredIntervalMs);
     }
   }
 
@@ -518,11 +566,11 @@ export class HudUIController {
     if (this.disposed) return;
     this.disposed = true;
     if (this.tickTimer) {
-      clearInterval(this.tickTimer);
+      clearTimeout(this.tickTimer);
       this.tickTimer = null;
     }
     if (this.quotaTimer) {
-      clearInterval(this.quotaTimer);
+      clearTimeout(this.quotaTimer);
       this.quotaTimer = null;
     }
     for (const unsub of this.lifecycleUnsubscribers) {
