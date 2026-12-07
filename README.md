@@ -8,6 +8,8 @@
 
 [简体中文](./README_zh.md) | **English**
 
+Community link · [LINUX DO](https://linux.do/)
+
 ---
 
 ## Preview
